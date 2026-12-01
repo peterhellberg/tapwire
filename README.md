@@ -94,7 +94,8 @@ tag on the reader. The page connects by itself and reads tags automatically.
 
 ```sh
 zig build                       # tapwire, tapwire-proxy and tapwire.wasm
-zig build run                   # print the PN532 version, poll for a tag 5 times
+zig build run                   # report tags as they arrive and leave
+zig build run -- --demo         # same, with the software reader's demo cycle
 zig build proxy                 # serve the reader on http://127.0.0.1:8765/exchange
 zig build proxy -- --fake       # same, with the software reader
 zig build proxy -- --demo       # software reader with tags coming and going
@@ -102,6 +103,39 @@ zig build web                   # build, then serve web/ with live reload
 ```
 
 On macOS, run the binaries in `zig-out/bin/` with `sudo` instead (see above).
+
+The `tapwire` CLI works like the web page's Auto-read: it polls the reader,
+prints a line whenever a tag arrives or leaves, and flashes and beeps on each
+new tag. Events go to stdout, status messages to stderr.
+
+```console
+$ sudo ./zig-out/bin/tapwire
+tapwire: ACR122U, PN532 firmware 32 01 06 07
+tapwire: waiting for tags (Ctrl+C to quit)
+TAG 04:0A:40:72:8C:58:85
+REMOVED 04:0A:40:72:8C:58:85
+```
+
+| Option                | Effect                                            |
+| --------------------- | ------------------------------------------------- |
+| `--once`              | Wait for one tag, print it and exit               |
+| `--json`              | One JSON object per line (NDJSON), see below      |
+| `--fake`, `--demo`    | Software reader, constant or cycling tags         |
+| `--no-flash`, `--no-beep` | Turn off the LED flash or the beep            |
+
+With `--json`, every line is an event with a UTC `time`:
+
+```json
+{"event":"ready","reader":"ACR122U","firmware":"32010607","time":"2026-12-01T15:53:44.265Z"}
+{"event":"tag","uid":"04:0A:40:72:8C:58:85","sak":"08","time":"2026-12-01T15:53:46.395Z"}
+{"event":"removed","uid":"04:0A:40:72:8C:58:85","time":"2026-12-01T15:53:49.427Z"}
+```
+
+A reader failure ends with an `{"event":"error",…}` line and exit status 1.
+
+> [!TIP]
+> `uid=$(sudo ./zig-out/bin/tapwire --once 2>/dev/null | cut -d' ' -f2)` waits
+> for a tag and stores its UID; `tapwire --json | jq` works too.
 
 ### Browser demo
 
@@ -275,7 +309,7 @@ card reader.
 | `src/protocol.zig`                                  | Protocol core: CCID, APDUs, PN532, `Device` and `OpEngine`    |
 | `src/libusb_abi.zig`                                | Minimal libusb-0.1 ABI declarations, no C headers needed      |
 | `src/libusb.zig`                                    | Native bulk USB transport                                     |
-| `src/main.zig`                                      | CLI demo                                                      |
+| `src/main.zig`                                      | CLI: reports tags as they come and go, optionally as JSON     |
 | `src/proxy.zig`                                     | Loopback HTTP bridge, one CCID exchange per POST              |
 | `src/wasm.zig`                                      | WebAssembly exports                                           |
 | `src/fake.zig`                                      | Software ACR122U for tests                                    |
