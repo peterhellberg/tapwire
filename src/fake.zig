@@ -133,6 +133,8 @@ pub const Fake = struct {
             } else {
                 self.replyData(self.reader_version);
             }
+        } else if (ins == 0x00 and p1 == 0x52) { // buzzer on card detection
+            self.status(0x90, 0x00);
         } else if (ins == 0x00 and p1 == 0x51) { // PICC operating parameters
             self.status(0x90, 0x00);
         } else if (ins == 0x00 and p1 == 0x40) { // LED / buzzer: FF 00 40 P2 04

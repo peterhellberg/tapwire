@@ -31,6 +31,12 @@ const msg_data: u8 = 0x80;
 const msg_slot_status: u8 = 0x81;
 const msg_power_on: u8 = 0x62;
 
+/// Pseudo-APDUs sent during setup.
+const picc_params_apdu = [_]u8{ 0xff, 0x00, 0x51, 0x00, 0x00 };
+/// Turn off the reader's own beep on card detection (on by default), so tag
+/// feedback is only what the host asks for via `setLed`.
+const buzzer_off_apdu = [_]u8{ 0xff, 0x00, 0x52, 0x00, 0x00 };
+
 pub const max_frame = 276; // 10-byte CCID header + 255-byte APDU + slack
 
 fn readU32le(b: []const u8) u32 {
@@ -297,7 +303,8 @@ pub const Device = struct {
         return unwrapPn532(resp, cmd);
     }
 
-    /// CCID power-on, PICC operating parameters, PN532 SAM configuration.
+    /// CCID power-on, PICC operating parameters, built-in buzzer off, PN532
+    /// SAM configuration.
     pub fn setup(self: *Device) !void {
         const on = try buildPowerOn(&self.tx, 0);
 
@@ -305,7 +312,12 @@ pub const Device = struct {
 
         var scratch: [max_frame]u8 = undefined;
 
-        _ = try self.apdu(&.{ 0xff, 0x00, 0x51, 0x00, 0x00 }, &scratch, 1000);
+        _ = try self.apdu(&picc_params_apdu, &scratch, 1000);
+        // Best effort: readers without this command still work, just noisier.
+        _ = self.apdu(&buzzer_off_apdu, &scratch, 1000) catch |e| switch (e) {
+            error.Status => {},
+            else => return e,
+        };
         _ = try self.pn532(0x14, &.{ 0x01, 0x00 }, &scratch, 1000);
     }
 
@@ -410,13 +422,13 @@ pub const OpEngine = struct {
             .poll => 0x4a,
             .transceive => 0x40,
             .release => 0x46,
-            .init => if (self.step == 2) 0x14 else null,
+            .init => if (self.step == 3) 0x14 else null,
             else => null,
         };
     }
 
     fn hasMoreSteps(self: *const OpEngine) bool {
-        return self.op == .init and self.step < 3;
+        return self.op == .init and self.step < 4;
     }
 
     fn makeStep(self: *OpEngine, buf: []u8) Error![]const u8 {
@@ -425,8 +437,9 @@ pub const OpEngine = struct {
         switch (self.op) {
             .init => switch (self.step) {
                 0 => return buildPowerOn(buf, seq),
-                1 => return buildCcid(buf, msg_xfr, &.{ 0xff, 0x00, 0x51, 0x00, 0x00 }, seq),
-                2 => {
+                1 => return buildCcid(buf, msg_xfr, &picc_params_apdu, seq),
+                2 => return buildCcid(buf, msg_xfr, &buzzer_off_apdu, seq),
+                3 => {
                     const a = try buildPn532Apdu(&apdu_buf, 0x14, &.{ 0x01, 0x00 });
 
                     return buildCcid(buf, msg_xfr, a, seq);
@@ -529,7 +542,9 @@ pub const OpEngine = struct {
         }
 
         // LED control answers 90 <LED state> rather than 90 00.
-        if (sw1 != 0x90 or (sw2 != 0x00 and self.op != .set_led)) {
+        // Setup's buzzer-off step is best effort: any status moves on.
+        const optional_step = self.op == .init and self.step == 2;
+        if (!optional_step and (sw1 != 0x90 or (sw2 != 0x00 and self.op != .set_led))) {
             self.last_error = error.Status;
             return error.Status;
         }
@@ -544,8 +559,8 @@ pub const OpEngine = struct {
         self.acc_len += data.len;
 
         var step_result: []const u8 = self.acc[0..self.acc_len];
-        if (self.op == .init and self.step == 1) {
-            step_result = &.{}; // PICC operating parameters: no data of interest
+        if (self.op == .init and (self.step == 1 or self.step == 2)) {
+            step_result = &.{}; // PICC parameters / buzzer off: no data of interest
         } else if (self.expectedCmd()) |cmd| {
             step_result = unwrapPn532(step_result, cmd) catch |e| {
                 self.last_error = e;
@@ -722,7 +737,7 @@ test "OpEngine release tolerates a muted reply" {
     try std.testing.expectEqual(@as(usize, 0), res.done);
 }
 
-test "OpEngine init runs three CCID steps" {
+test "OpEngine init runs four CCID steps" {
     var e = OpEngine{};
     var tx: [max_frame]u8 = undefined;
     var out: [max_frame]u8 = undefined;
@@ -739,6 +754,13 @@ test "OpEngine init runs three CCID steps" {
     const ok = ccidReply(&rbuf, &.{ 0x90, 0x00 });
 
     n = (try e.feed(ok, &tx)).need_io;
+    try std.testing.expectEqual(@as(usize, 15), n);
+    try std.testing.expectEqualSlices(u8, &buzzer_off_apdu, tx[10..15]);
+
+    // Buzzer-off is best effort: an error status still continues.
+    const unsupported = ccidReply(&rbuf, &.{ 0x6a, 0x81 });
+
+    n = (try e.feed(unsupported, &tx)).need_io;
     try std.testing.expectEqual(@as(usize, 19), n);
 
     const sam = ccidReply(&rbuf, &.{ 0xd5, 0x15, 0x01, 0x90, 0x00 });
