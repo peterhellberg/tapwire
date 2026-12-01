@@ -108,6 +108,11 @@ The `tapwire` CLI works like the web page's Auto-read: it polls the reader,
 prints a line whenever a tag arrives or leaves, and flashes and beeps on each
 new tag. Events go to stdout, status messages to stderr.
 
+The reader's LEDs show its state, like the ACR122U's own convention: red
+while the CLI is polling an empty field, green while a tag is present, and
+off once the CLI exits (including on Ctrl+C). On a reader error the red LED
+blinks three times before the CLI gives up.
+
 ```console
 $ sudo ./zig-out/bin/tapwire
 tapwire: ACR122U, PN532 firmware 32 01 06 07
@@ -282,7 +287,7 @@ removal, a 4-byte tag, then a direct swap to another 7-byte tag; implies
 
 ```sh
 zig build test              # protocol tests against the software reader
-node --test web/test/       # JS: mocked proxy, plus real proxy + WASM + software reader
+node --test 'web/test/*.test.js' # JS: mocked proxy, real proxy + WASM + software reader
 ```
 
 The software reader in `src/fake.zig` answers power-on, PICC parameters, SAM
