@@ -108,6 +108,11 @@ The `tapwire` CLI works like the web page's Auto-read: it polls the reader,
 prints a line whenever a tag arrives or leaves, and flashes and beeps on each
 new tag. Events go to stdout, status messages to stderr.
 
+In a color terminal each event also shows the tag's identicon, the same
+pattern and colors as on the web page, drawn with half-block characters. It
+is left out when stdout is piped, with `--json`, with `--no-icons`, or when
+`NO_COLOR` is set.
+
 The reader's LEDs show its state, like the ACR122U's own convention: red
 while the CLI is polling an empty field, green while a tag is present, and
 off once the CLI exits (including on Ctrl+C). On a reader error the red LED
@@ -127,6 +132,7 @@ REMOVED 04:0A:40:72:8C:58:85
 | `--json`              | One JSON object per line (NDJSON), see below      |
 | `--fake`, `--demo`    | Software reader, constant or cycling tags         |
 | `--no-flash`, `--no-beep` | Turn off the LED flash or the beep            |
+| `--no-icons`          | Don't draw tag identicons                         |
 
 With `--json`, every line is an event with a UTC `time`:
 
@@ -318,6 +324,7 @@ card reader.
 | `src/proxy.zig`                                     | Loopback HTTP bridge, one CCID exchange per POST              |
 | `src/wasm.zig`                                      | WebAssembly exports                                           |
 | `src/fake.zig`                                      | Software ACR122U for tests                                    |
+| `src/identicon.zig`                                 | Terminal identicons, matching `web/identicon.js`              |
 | `web/tapwire.js`                                    | Browser library: WASM driver and proxy transport              |
 | `web/index.html`                                    | Demo page, with `style.css`, `app.js` and `identicon.js`      |
 | `web/test/`                                         | JS tests: `proxy.test.js` (mocked HTTP), `e2e.test.js` (real proxy), `fake-reader.js` |
