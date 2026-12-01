@@ -22,9 +22,5 @@ jobs:
         run: zig build test --summary all
       - name: Build native CLI, proxy and WASM module
         run: zig build --summary all
-      - name: WebUSB/WASM boundary test (mocked device)
-        run: node web/test.js
-      - name: Proxy/WASM boundary test (mocked HTTP server)
-        run: node web/proxy-test.js
-      - name: Native proxy end-to-end test (software reader)
-        run: node web/proxy-e2e.js
+      - name: JS tests (mocked proxy, and real proxy with the software reader)
+        run: node --test web/test/

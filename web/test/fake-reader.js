@@ -8,21 +8,9 @@ export function ccid(payload) {
   return frame;
 }
 
-export class FakeDevice {
-  constructor() {
-    this.request = null;
-  }
-
-  async transferOut(_ep, bytes) {
-    this.request = bytes;
-  }
-
-  async transferIn(_ep, _len) {
-    return { data: new DataView(this.reply().buffer) };
-  }
-
-  reply() {
-    const r = this.request;
+// Answers one CCID command frame with the matching CCID reply.
+export class FakeReader {
+  reply(r) {
     if (r[0] === 0x62) return ccid([0x3b, 0x00]);
     if (r[10] === 0xff && r[11] === 0x00 && r[12] === 0x51) return ccid([0x90, 0x00]);
     if (r[15] === 0xd4 && r[16] === 0x14) return ccid([0xd5, 0x15, 0x01, 0x90, 0x00]);

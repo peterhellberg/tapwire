@@ -1,16 +1,16 @@
-// Mocked-proxy smoke test for the JS/WASM boundary. Run: node web/proxy-test.js
+// Mocked-proxy smoke test for the JS/WASM boundary. Run: node --test web/test/
 // Verifies that the browser transport speaks the native proxy's HTTP protocol.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { Tapwire, ProxyTransport } from "./tapwire.js";
-import { FakeDevice } from "./fake.js";
+import { Tapwire, ProxyTransport } from "../tapwire.js";
+import { FakeReader } from "./fake-reader.js";
 
-const wasmBytes = await readFile(new URL("../zig-out/bin/tapwire.wasm", import.meta.url));
+const wasmBytes = await readFile(new URL("../tapwire.wasm", import.meta.url));
 const { instance } = await WebAssembly.instantiate(wasmBytes, {});
 const wasm = instance.exports;
 
-const fake = new FakeDevice();
+const fake = new FakeReader();
 let seenMethod;
 let seenContentType;
 const server = createServer(async (req, res) => {
@@ -28,11 +28,8 @@ const server = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const request = new Uint8Array(Buffer.concat(chunks));
-  await fake.transferOut(2, request);
-  const response = await fake.transferIn(0x82, 64);
-  const bytes = new Uint8Array(response.data.buffer);
   res.writeHead(200, { "Content-Type": "application/octet-stream" });
-  res.end(Buffer.from(bytes));
+  res.end(Buffer.from(fake.reply(request)));
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const url = `http://127.0.0.1:${server.address().port}/exchange`;
