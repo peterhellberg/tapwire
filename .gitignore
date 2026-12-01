@@ -1,0 +1,13 @@
+# Zig build output
+.zig-cache/
+zig-out/
+
+# Node / coverage artifacts
+node_modules/
+.nyc_output/
+coverage/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+*.swp
