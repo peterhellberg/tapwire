@@ -351,6 +351,19 @@ pub const Device = struct {
         };
     }
 
+    /// Tag-read feedback, matching `signal()` in web/tapwire.js: a short
+    /// green flash and/or a 200 ms beep. The red LED is never touched.
+    pub fn signal(self: *Device, flash: bool, beep: bool) !void {
+        if (!flash and !beep) return;
+        try self.setLed(.{
+            .state = if (flash) 0xa8 else 0x00, // 0x00 changes no LED, only times the buzzer
+            .t1 = 2,
+            .t2 = 1,
+            .repeat = 1,
+            .buzzer = if (beep) 1 else 0,
+        });
+    }
+
     /// ACR122U bi-color LED and buzzer control; see `buildLedApdu`.
     pub fn setLed(self: *Device, led: Led) !void {
         var apdu_buf: [9]u8 = undefined;
