@@ -20,6 +20,7 @@ const std = @import("std");
 const core = @import("protocol.zig");
 const native = @import("libusb.zig");
 const fake = @import("fake.zig");
+const identicon = @import("identicon.zig");
 
 const poll_interval_ms = 300;
 
@@ -52,11 +53,12 @@ const Options = struct {
     flash: bool = true,
     beep: bool = true,
     json: bool = false,
+    icons: bool = true,
 };
 
 fn usage() void {
     std.debug.print(
-        \\Usage: tapwire [--once] [--json] [--fake | --demo] [--no-flash] [--no-beep]
+        \\Usage: tapwire [--once] [--json] [--fake | --demo] [--no-flash] [--no-beep] [--no-icons]
         \\
         \\Reports NFC tags on an ACR122U as they arrive and leave (Ctrl+C quits).
         \\
@@ -66,6 +68,7 @@ fn usage() void {
         \\  --demo       software ACR122U whose tags come and go on a 13 s loop
         \\  --no-flash   don't flash the green LED on a new tag
         \\  --no-beep    don't beep on a new tag
+        \\  --no-icons   don't draw tag identicons (also off when piped or NO_COLOR is set)
         \\  --help       show this help
         \\
     , .{});
@@ -102,6 +105,30 @@ const Events = struct {
     w: *std.Io.Writer,
     io: std.Io,
     json: bool,
+    /// Draw each tag's identicon next to text events (terminal only).
+    icons: bool,
+
+    /// A text event: `LABEL uid`, or with icons the tag's identicon over
+    /// three lines with the label beside the middle one.
+    fn line(self: Events, label: []const u8, uid: []const u8) !void {
+        if (!self.icons) {
+            try self.w.print("{s} ", .{label});
+            try writeUid(self.w, uid);
+            try self.w.writeByte('\n');
+            return self.w.flush();
+        }
+        const m = identicon.model(uid);
+        for (0..identicon.lines) |i| {
+            try identicon.writeRow(self.w, m, i);
+            if (i == identicon.lines / 2) {
+                try self.w.print("  {s} ", .{label});
+                try writeUid(self.w, uid);
+            }
+            try self.w.writeByte('\n');
+        }
+        try self.w.writeByte('\n'); // keep consecutive icons apart
+        try self.w.flush();
+    }
 
     fn ready(self: Events, reader: []const u8, firmware: []const u8) !void {
         if (!self.json) return; // text mode reports this on stderr
@@ -117,10 +144,7 @@ const Events = struct {
             try self.w.print("\",\"sak\":\"{x:0>2}", .{sak});
             return self.end();
         }
-        try self.w.writeAll("TAG ");
-        try writeUid(self.w, uid);
-        try self.w.writeByte('\n');
-        try self.w.flush();
+        try self.line("TAG", uid);
     }
 
     fn removed(self: Events, uid: []const u8) !void {
@@ -129,10 +153,7 @@ const Events = struct {
             try writeUid(self.w, uid);
             return self.end();
         }
-        try self.w.writeAll("REMOVED ");
-        try writeUid(self.w, uid);
-        try self.w.writeByte('\n');
-        try self.w.flush();
+        try self.line("REMOVED", uid);
     }
 
     fn failed(self: Events, err: anyerror) !void {
@@ -185,6 +206,8 @@ pub fn main(init: std.process.Init) !void {
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--once")) {
             opts.once = true;
+        } else if (std.mem.eql(u8, arg, "--no-icons")) {
+            opts.icons = false;
         } else if (std.mem.eql(u8, arg, "--json")) {
             opts.json = true;
         } else if (std.mem.eql(u8, arg, "--fake")) {
@@ -228,7 +251,12 @@ pub fn main(init: std.process.Init) !void {
     // Streaming, not positional: with `>log 2>&1` stdout and stderr share one
     // file, and positional writes would overwrite the stderr lines.
     var stdout = std.Io.File.stdout().writerStreaming(io, &stdout_buf);
-    const events: Events = .{ .w = &stdout.interface, .io = io, .json = opts.json };
+    // Identicons only for a person at a color terminal: not in JSON, not
+    // when piped, and not with NO_COLOR (https://no-color.org) set.
+    const icons = !opts.json and opts.icons and
+        (std.Io.File.stdout().isTty(io) catch false) and
+        init.environ_map.get("NO_COLOR") == null;
+    const events: Events = .{ .w = &stdout.interface, .io = io, .json = opts.json, .icons = icons };
 
     var dev = core.Device.init(usb);
     var fw_buf: [core.max_frame]u8 = undefined;
