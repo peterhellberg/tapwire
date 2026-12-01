@@ -23,6 +23,28 @@ const fake = @import("fake.zig");
 
 const poll_interval_ms = 300;
 
+/// Set by Ctrl+C (SIGINT) or SIGTERM; the poll loop then turns the LEDs off
+/// and exits, so the reader doesn't keep claiming someone is listening.
+var stop_requested: std.atomic.Value(bool) = .init(false);
+
+fn onStopSignal(_: std.posix.SIG) callconv(.c) void {
+    stop_requested.store(true, .release);
+}
+
+fn installStopHandler() void {
+    const act: std.posix.Sigaction = .{
+        .handler = .{ .handler = onStopSignal },
+        .mask = std.posix.sigemptyset(),
+        .flags = 0,
+    };
+    std.posix.sigaction(.INT, &act, null);
+    std.posix.sigaction(.TERM, &act, null);
+}
+
+fn stopping() bool {
+    return stop_requested.load(.acquire);
+}
+
 const Options = struct {
     once: bool = false,
     fake: bool = false,
@@ -191,6 +213,8 @@ pub fn main(init: std.process.Init) !void {
 
     if (opts.fake) {
         if (opts.demo) fake_reader.demo = .init(io);
+        fake_reader.log_feedback = true; // stand-in for the LEDs and buzzer, on stderr
+        fake_reader.log_prefix = "tapwire";
         usb = fake_reader.usb();
     } else {
         real = native.NativeUsb.open() catch |e| {
@@ -201,7 +225,9 @@ pub fn main(init: std.process.Init) !void {
     }
 
     var stdout_buf: [256]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(io, &stdout_buf);
+    // Streaming, not positional: with `>log 2>&1` stdout and stderr share one
+    // file, and positional writes would overwrite the stderr lines.
+    var stdout = std.Io.File.stdout().writerStreaming(io, &stdout_buf);
     const events: Events = .{ .w = &stdout.interface, .io = io, .json = opts.json };
 
     var dev = core.Device.init(usb);
@@ -216,9 +242,10 @@ pub fn main(init: std.process.Init) !void {
     };
     const reader_name = if (opts.fake) "software ACR122U" else "ACR122U";
 
-    // The reader may come up with its red LED on; start dark so the only
-    // light is the green flash on a new tag. Cosmetic, so best effort.
-    dev.ledsOff() catch {};
+    // LEDs show state at the reader: red while polling, green while a tag is
+    // present, off once nothing is listening. Cosmetic, so best effort.
+    installStopHandler();
+    dev.indicate(.ready, false, false) catch {};
 
     std.debug.print("tapwire: {s}, PN532 firmware", .{reader_name});
     for (fw) |b| std.debug.print(" {x:0>2}", .{b});
@@ -232,8 +259,11 @@ pub fn main(init: std.process.Init) !void {
 
     while (true) {
         var uid_buf: [10]u8 = undefined;
+        if (stopping()) break;
         const read = readTag(&dev, &uid_buf) catch |e| {
+            if (stopping()) break; // Ctrl+C interrupted the transfer
             std.debug.print("tapwire: reader error ({s})\n", .{@errorName(e)});
+            dev.indicate(.failed, false, false) catch {};
             try events.failed(e);
             std.process.exit(1);
         };
@@ -248,19 +278,27 @@ pub fn main(init: std.process.Init) !void {
             if (uid) |u| {
                 try events.tag(u, read.?.sak);
 
-                dev.signal(opts.flash, opts.beep) catch |e| {
+                dev.indicate(.present, opts.flash, opts.beep) catch |e| {
                     std.debug.print("tapwire: LED/buzzer failed ({s})\n", .{@errorName(e)});
                 };
-                if (opts.once) return;
+                if (opts.once) {
+                    // Let the flash and beep finish before going dark.
+                    io.sleep(.fromMilliseconds(poll_interval_ms), .awake) catch {};
+                    break;
+                }
 
                 @memcpy(present_buf[0..u.len], u);
                 present = present_buf[0..u.len];
             } else {
                 try events.removed(present.?);
                 present = null;
+                dev.indicate(.ready, false, false) catch {};
             }
         }
 
-        io.sleep(.fromMilliseconds(poll_interval_ms), .awake) catch return;
+        io.sleep(.fromMilliseconds(poll_interval_ms), .awake) catch {};
     }
+
+    dev.ledsOff() catch {};
+    if (!opts.once) std.debug.print("\ntapwire: stopped\n", .{});
 }
