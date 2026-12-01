@@ -1,0 +1,291 @@
+:root {
+  color-scheme: dark;
+  /* All colors from the Apollo palette (lospec.com/palette-list/apollo),
+     the same palette the tag identicons use. */
+  --bg: #090a14;            /* grey 0 */
+  --surface: #10141f;       /* grey 1 */
+  --code-bg: #202e37;       /* grey 3 */
+  --border: #202e37;        /* grey 3 */
+  --border-strong: #394a50; /* grey 4 */
+  --muted: #819796;         /* grey 6 */
+  --text: #ebede9;          /* grey 9 */
+  --accent: #4f8fba;        /* blue 3: focus, links, switch */
+  --accent-bg: #3c5e8b;     /* blue 2: primary button (5.6:1 with --text) */
+  --accent-text: #ebede9;
+  --ok: #75a743;            /* green 3 */
+  --warn: #de9e41;          /* amber 4 */
+  --err: #cf573c;           /* red 4 */
+  --radius: 12px;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main { max-width: 44rem; margin: 0 auto; padding: 3rem 1rem 4rem; }
+
+/* Wide screens: tag on the left, activity and settings in a sidebar, all
+   within one viewport so nothing needs scrolling. Narrower screens stack
+   everything in one column. */
+@media (min-width: 64rem) {
+  main {
+    max-width: 76rem;
+    height: max(100dvh, 36rem);
+    display: flex;
+    flex-direction: column;
+    padding: 2rem 1.5rem;
+  }
+  header { margin-bottom: 1.5rem; }
+  .layout {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 26rem;
+    gap: 1rem;
+  }
+  .main-col { min-height: 0; overflow: auto; }
+  .sidebar { display: flex; flex-direction: column; gap: 1rem; min-height: 0; }
+  .sidebar .card { margin-bottom: 0; }
+  .activity { flex: 1; min-height: 10rem; display: flex; flex-direction: column; }
+  .activity .log { flex: 1; height: auto; min-height: 0; }
+  .settings-card { flex: none; max-height: 65%; overflow: auto; }
+}
+
+header { margin-bottom: 2rem; }
+header h1 {
+  margin: 0;
+  font-size: 2rem;
+  letter-spacing: -0.02em;
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+header h1 svg { color: var(--accent); flex: none; }
+header p { margin: .35rem 0 0; color: var(--muted); }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.25rem;
+  margin-bottom: 1rem;
+}
+.card h2 {
+  margin: 0 0 .75rem;
+  font-size: .8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: var(--muted);
+}
+
+/* Reserve room for every label the status bar can show, so connecting
+   (Connect -> Reconnect, firmware appearing) never reflows the row. */
+.status-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+
+/* The dot lines up with the status text, not the two-line block (whose
+   firmware line is blank until connected). */
+.status { display: flex; align-items: flex-start; gap: .6rem; font-weight: 600; line-height: 1.3; }
+#status-text { min-width: 8.5rem; }
+.status-lines { display: flex; flex-direction: column; min-width: 10.5rem; }
+.status small { font-weight: 400; font-size: .8rem; color: var(--muted); font-family: var(--mono); }
+.status, .actions { white-space: nowrap; }
+#connect { min-width: 7.5rem; }
+.dot { width: .65rem; height: .65rem; margin-top: calc((1.3em - .65rem) / 2); border-radius: 50%; background: var(--muted); flex: none; }
+.status[data-state="connected"] .dot { background: var(--ok); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok) 20%, transparent); }
+.status[data-state="busy"] .dot { background: var(--warn); animation: pulse 1s infinite; }
+.status[data-state="error"] .dot { background: var(--err); }
+@keyframes pulse { 50% { opacity: .35; } }
+
+.actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+.actions .switch { margin-left: .5rem; }
+button {
+  font: inherit;
+  font-weight: 600;
+  padding: .55rem 1.1rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button.primary { background: var(--accent-bg); border-color: var(--accent-bg); color: var(--accent-text); }
+button.primary:hover:not(:disabled) { border-color: var(--accent); }
+button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Fixed geometry in every state so auto-read updates never shift layout. */
+.tag {
+  text-align: center;
+  padding: 1.5rem 1rem;
+  border: 2px dashed var(--border);
+  border-radius: var(--radius);
+}
+.tag[data-state="present"] { border-style: solid; border-color: var(--ok); }
+.uid {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3rem;
+  line-height: 1.2;
+  font-family: var(--mono);
+  font-size: clamp(1.4rem, 5vw, 2.2rem);
+  font-weight: 600;
+  letter-spacing: .04em;
+  /* Breaks only between bytes (app.js puts <wbr> after each colon). */
+  overflow-wrap: anywhere;
+}
+.tag .hint { color: var(--muted); margin-top: .25rem; font-size: .9rem; min-height: 1.5em; font-variant-numeric: tabular-nums; }
+.tag button { margin-top: 1rem; font-size: .85rem; padding: .35rem .8rem; }
+.tag[data-state="gone"] .uid { color: var(--muted); }
+.tag[data-state="empty"] .uid { color: var(--muted); font-size: 1.1rem; font-family: inherit; font-weight: 500; letter-spacing: 0; }
+.tag[data-state="empty"] button { visibility: hidden; }
+
+/* Per-UID identicon; the empty state keeps its box so nothing shifts. */
+.tag-icon { width: 4rem; height: 4rem; margin: 0 auto .75rem; border-radius: 10px; }
+.tag-icon svg { display: block; width: 100%; height: 100%; }
+.tag[data-state="empty"] .tag-icon { border: 2px dashed var(--border); }
+.tag[data-state="gone"] .tag-icon { opacity: .4; filter: grayscale(.6); }
+
+
+.switch { display: inline-flex; align-items: center; gap: .5rem; font-weight: 600; cursor: pointer; user-select: none; }
+.switch input {
+  appearance: none;
+  width: 2.4rem;
+  height: 1.4rem;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--border-strong);
+  position: relative;
+  cursor: inherit;
+  transition: background .15s;
+}
+.switch input::after {
+  content: "";
+  position: absolute;
+  top: .2rem;
+  left: .2rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform .15s;
+}
+.switch input:checked { background: var(--accent); }
+.switch input:checked::after { transform: translateX(1rem); background: var(--accent-text); }
+.switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch:has(input:disabled) { opacity: .45; cursor: not-allowed; }
+
+.log {
+  margin: 0;
+  height: 14rem;
+  overflow: auto;
+  font: .82rem/1.6 var(--mono);
+  list-style: none;
+  padding: 0;
+}
+.log li { display: flex; gap: .75rem; padding: .1rem 0; }
+.log .msg { min-width: 0; overflow-wrap: anywhere; }
+.log .msg b { font-weight: 600; }
+/* Marker column: identicon for tag events, else a dot. Same width either
+   way so messages line up. */
+.log .marker { flex: none; width: 1.1rem; height: 1.6em; display: flex; align-items: center; justify-content: center; }
+.log .marker svg { display: block; width: 1.1rem; height: 1.1rem; }
+.log .marker:empty::before { content: ""; width: .45rem; height: .45rem; border-radius: 50%; background: currentColor; }
+.log time { color: var(--muted); flex: none; font-variant-numeric: tabular-nums; }
+/* Kind colors the marker dot and the label; the detail stays plain text. */
+.log li { color: var(--text); }
+.log li.ok .marker, .log li.ok b { color: var(--ok); }
+.log li.err .marker, .log li.err b { color: var(--err); }
+/* Routine events: readable but quieter than detections and errors. */
+.log li.muted { color: var(--muted); }
+.log li.muted .marker svg { opacity: .5; }
+.log:empty::before { content: "Nothing yet."; color: var(--muted); }
+.log-head { display: flex; justify-content: space-between; align-items: center; }
+.log-head h2 { margin: 0; }
+.link-btn { border: 0; background: none; color: var(--muted); padding: 0; font-weight: 500; font-size: .85rem; }
+.link-btn:hover:not(:disabled) { color: var(--text); }
+.log-head + .log { margin-top: .75rem; }
+
+details { color: var(--muted); font-size: .9rem; }
+summary { cursor: pointer; font-weight: 600; color: var(--text); }
+details p { margin: .6rem 0 0; }
+/* Setup help: tucked into its own disclosure inside Settings. */
+details.help { margin-top: 1.25rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+details.help > summary { font-weight: 500; color: var(--muted); }
+details.help > summary:hover { color: var(--text); }
+details h3 { margin: 1.25rem 0 0; font-size: .8rem; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.steps { margin: .6rem 0 0; padding-left: 1.25rem; }
+.steps li + li { margin-top: .35rem; }
+
+.settings { display: grid; gap: 1rem; margin-top: 1rem; color: var(--text); }
+.field { display: grid; gap: .35rem; }
+.field span { font-weight: 600; }
+.field small { color: var(--muted); }
+.field small.err { color: var(--err); }
+.field input {
+  font: .9rem var(--mono);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: .5rem .7rem;
+  width: 100%;
+}
+.field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.field input[aria-invalid="true"] { border-color: var(--err); }
+.settings .switch { font-weight: 500; }
+code {
+  font-family: var(--mono);
+  font-size: .85em;
+  background: var(--code-bg);
+  padding: .1rem .35rem;
+  border-radius: 5px;
+}
+
+/* Phones: stack the status bar, make the buttons full-width touch targets,
+   and tighten spacing. */
+@media (max-width: 40rem) {
+  main { padding: 1.25rem .75rem 2rem; }
+  header { margin-bottom: 1.25rem; }
+  header h1 { font-size: 1.6rem; }
+  header h1 svg { width: 26px; height: 26px; }
+  .card { padding: 1rem; margin-bottom: .75rem; }
+
+  /* Two tidy rows: status with its Auto-read switch on top, then the two
+     buttons as equal-width touch targets. `.actions` dissolves into the
+     grid so its children can be placed directly. */
+  .status-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem .5rem;
+    align-items: center;
+  }
+  .actions { display: contents; }
+  .status {
+    grid-row: 1;
+    grid-column: 1 / -1;
+    padding-right: 7.5rem; /* room for the switch on the same row */
+    white-space: normal;
+  }
+  .status-lines, #status-text { min-width: 0; }
+  .status small { font-size: .72rem; white-space: nowrap; }
+  .actions .switch { grid-row: 1; grid-column: 1 / -1; justify-self: end; margin: 0; }
+  .actions button { grid-row: 2; min-width: 0; padding: .7rem .5rem; }
+
+  .tag { padding: 1.25rem .75rem; }
+  /* A 7-byte UID (20 characters) fits on one line down to 320px. */
+  .uid { font-size: clamp(1rem, 5.4vw, 1.6rem); letter-spacing: 0; }
+  .tag button { padding: .6rem 1.2rem; }
+  .log { height: 12rem; }
+  .log li { gap: .5rem; }
+
+  /* iOS zooms into inputs with text under 16px. */
+  .field input { font-size: 1rem; }
+}

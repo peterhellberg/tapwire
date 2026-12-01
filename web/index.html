@@ -2,62 +2,106 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>ACR122 NFC reader</title>
-  <style>
-    body { font: 14px system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; }
-    button { padding: .5rem 1rem; margin-right: .5rem; }
-    pre { background: #f4f4f4; padding: 1rem; white-space: pre-wrap; }
-    small { color: #555; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tapwire · NFC in the browser</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
 </head>
 <body>
-  <h1>ACR122 NFC reader</h1>
-  <p>
-    Connect through the native proxy: <code>zig build run-proxy</code> (add
-    <code>-- --fake</code> for a software reader). Works in Chrome, Firefox and
-    Safari, on <code>localhost</code> or HTTPS.
-  </p>
-  <button id="connect">Connect via proxy</button>
-  <button id="poll" disabled>Poll for tag</button>
-  <pre id="log"></pre>
-  <small>
-    Chrome blocks this CCID reader as a "protected class" device and Firefox
-    has no WebUSB, so the proxy is the recommended path. The WASM module is
-    unchanged; only the USB transport differs.
-  </small>
-  <script type="module">
-    import { Tapwire, loadWasm } from "./tapwire.js";
+  <main>
+    <header>
+      <h1>
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M6 8.5a5 5 0 0 1 0 7"/><path d="M9.5 6a9 9 0 0 1 0 12"/><path d="M13 3.5a13 13 0 0 1 0 17"/>
+        </svg>
+        Tapwire
+      </h1>
+      <p>Read NFC tags from your browser through an ACR122U reader.</p>
+    </header>
 
-    const logEl = document.querySelector("#log");
-    const pollBtn = document.querySelector("#poll");
-    let reader;
+    <div class="layout">
+      <div class="main-col">
+        <section class="card">
+          <div class="status-row">
+            <div class="status" id="status" data-state="busy" role="status">
+              <span class="dot"></span>
+              <span class="status-lines">
+                <span id="status-text">Connecting…</span>
+                <small id="firmware">proxy localhost:8765</small>
+              </span>
+            </div>
+            <div class="actions">
+              <button id="connect">Connect</button>
+              <button id="poll" disabled>Read tag</button>
+              <label class="switch" title="Read continuously and report tags as they arrive and leave">
+                <input type="checkbox" id="auto" switch role="switch" checked>
+                Auto-read
+              </label>
+            </div>
+          </div>
+        </section>
 
-    const log = (msg) => { logEl.textContent += `${msg}\n`; };
-    const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join(" ");
+        <section class="card">
+          <h2>Tag</h2>
+          <div class="tag" id="tag" data-state="empty">
+            <div class="tag-icon" id="tag-icon"></div>
+            <div class="uid" id="uid">Place a tag on the reader.</div>
+            <div class="hint" id="uid-hint"></div>
+            <button id="copy">Copy UID</button>
+          </div>
+        </section>
+      </div>
 
-    async function connect(kind) {
-      try {
-        const wasm = await loadWasm("../zig-out/bin/tapwire.wasm");
-        reader = await Tapwire.connect(wasm);
-        await reader.setup();
-        log(`proxy connected; PN532 firmware: ${hex(await reader.firmwareVersion())}`);
-        pollBtn.disabled = false;
-      } catch (err) {
-        log(`proxy connect failed: ${err}`);
-      }
-    }
+      <aside class="sidebar">
+        <section class="card activity">
+          <div class="log-head">
+            <h2>Activity</h2>
+            <button class="link-btn" id="clear">Clear</button>
+          </div>
+          <ol class="log" id="log"></ol>
+        </section>
 
-    document.querySelector("#connect").onclick = () => connect();
+        <section class="card settings-card">
+          <details id="settings">
+            <summary>Settings</summary>
 
-    pollBtn.onclick = async () => {
-      try {
-        const uid = await reader.poll();
-        log(uid ? `UID: ${hex(uid)}` : "no tag");
-        if (uid) await reader.release();
-      } catch (err) {
-        log(`poll failed: ${err}`);
-      }
-    };
-  </script>
+            <div class="settings">
+              <label class="field">
+                <span>Proxy URL</span>
+                <input id="proxy-url" type="url" spellcheck="false" autocomplete="off">
+                <small id="proxy-url-hint">Changes reconnect automatically.</small>
+              </label>
+              <label class="switch">
+                <input type="checkbox" id="feedback" switch role="switch" checked>
+                Flash and beep when a new tag is read
+              </label>
+            </div>
+
+            <details class="help" id="help">
+              <summary>Help</summary>
+              <h3>Running the proxy</h3>
+              <ol class="steps">
+                <li>Build everything with <code>zig build</code>.</li>
+                <li>
+                  Start the proxy: <code>sudo ./zig-out/bin/tapwire-proxy</code>.
+                  On macOS <code>sudo</code> is needed to take the reader from the system
+                  CCID driver; on Linux a udev rule for vendor <code>072f</code> avoids it.
+                </li>
+                <li>No reader? Add <code>--fake</code> for a software one that always has a tag.</li>
+                <li>This page connects on its own and keeps retrying until the proxy answers. Serve it from <code>localhost</code> or HTTPS.</li>
+              </ol>
+
+              <h3>Why a proxy?</h3>
+              <p>
+                Chrome blocks WebUSB access to smart-card readers and Firefox has no
+                WebUSB at all. The proxy forwards raw reader frames over loopback, so the
+                driver itself still runs here in the page, in Chrome, Firefox and Safari.
+              </p>
+            </details>
+          </details>
+        </section>
+      </aside>
+    </div>
+  </main>
 </body>
 </html>
