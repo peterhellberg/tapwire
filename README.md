@@ -111,7 +111,9 @@ new tag. Events go to stdout, status messages to stderr.
 In a color terminal each event also shows the tag's identicon, the same
 pattern and colors as on the web page, drawn with half-block characters. It
 is left out when stdout is piped, with `--json`, with `--no-icons`, or when
-`NO_COLOR` is set.
+`NO_COLOR` is set. Likewise, status lines on stderr are grey and errors red
+when stderr is a terminal (in both `tapwire` and `tapwire-proxy`), so the
+events stand out.
 
 The reader's LEDs show its state, like the ACR122U's own convention: red
 while the CLI is polling an empty field, green while a tag is present, and
@@ -146,7 +148,9 @@ A reader failure ends with an `{"event":"error",…}` line and exit status 1.
 
 > [!TIP]
 > `uid=$(sudo ./zig-out/bin/tapwire --once 2>/dev/null | cut -d' ' -f2)` waits
-> for a tag and stores its UID; `tapwire --json | jq` works too.
+> for a tag and stores its UID; `tapwire --json 2>/dev/null | jq` works too.
+> Drop stderr (or send it to a file) when piping: the status lines would
+> otherwise mix with the piped output on your terminal.
 
 ### Browser demo
 
