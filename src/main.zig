@@ -299,6 +299,7 @@ pub fn main(init: std.process.Init) !void {
         io.sleep(.fromMilliseconds(poll_interval_ms), .awake) catch {};
     }
 
+    // No "stopped" message: under `zig build run` the build runner exits on
+    // Ctrl+C first, so anything printed here lands after the shell prompt.
     dev.ledsOff() catch {};
-    if (!opts.once) std.debug.print("\ntapwire: stopped\n", .{});
 }
