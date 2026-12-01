@@ -206,16 +206,16 @@ Other methods: `firmwareVersion()`, `readerVersion()`, `transceive(data)`,
 ### Zig API
 
 ```zig
-const core = @import("core.zig");
+const protocol = @import("protocol.zig");
 const libusb = @import("libusb.zig");
 
 var usb = try libusb.Native.open();
 defer usb.close();
 
-var dev = core.Device.init(usb.usb());
+var dev = protocol.Device.init(usb.usb());
 try dev.setup();
 
-var out: [core.max_frame]u8 = undefined;
+var out: [protocol.max_frame]u8 = undefined;
 const fw = try dev.firmwareVersion(&out); // e.g. 32 01 06 07
 const tag = try core.parseTarget(try dev.poll(&out));
 // tag.uid, tag.sens_res, tag.sel_res
@@ -323,7 +323,7 @@ card reader.
 | Path                                                | Contents                                                      |
 | --------------------------------------------------- | ------------------------------------------------------------- |
 | `src/abi.zig`                                       | Minimal libusb-0.1 ABI declarations, no C headers needed      |
-| `src/core.zig`                                      | Protocol core: CCID, APDUs, PN532, `Device` and `OpEngine`    |
+| `src/protocol.zig`                                  | Protocol core: CCID, APDUs, PN532, `Device` and `Engine`      |
 | `src/fake.zig`                                      | Software ACR122U for tests                                    |
 | `src/identicon.zig`                                 | Terminal identicons, matching `web/identicon.js`              |
 | `src/libusb.zig`                                    | Native bulk USB transport                                     |
@@ -334,8 +334,8 @@ card reader.
 | `web/tapwire.js`                                    | Browser library: WASM driver and proxy transport              |
 | `web/test/`                                         | JS tests: `proxy.test.js` (mocked HTTP), `e2e.test.js` (real proxy), `fake-reader.js` |
 
-`Device` is the synchronous driver used natively; `OpEngine` is the
-split-phase version behind the WASM exports.
+`Device` is the synchronous driver used natively; `Engine`
+is its split-phase counterpart, used by the WASM exports.
 
 ## Hardware notes
 

@@ -18,10 +18,10 @@
 
 const std = @import("std");
 
-const core = @import("core.zig");
 const fake = @import("fake.zig");
 const identicon = @import("identicon.zig");
 const libusb = @import("libusb.zig");
+const protocol = @import("protocol.zig");
 const term = @import("term.zig");
 
 const poll_interval_ms = 300;
@@ -214,15 +214,15 @@ const Read = struct {
 };
 
 /// One poll: the tag in the field, or null. Copies the UID into `uid_buf`.
-fn readTag(dev: *core.Device, uid_buf: *[10]u8) !?Read {
-    var out: [core.max_frame]u8 = undefined;
+fn readTag(dev: *protocol.Device, uid_buf: *[10]u8) !?Read {
+    var out: [protocol.max_frame]u8 = undefined;
 
     const resp = dev.poll(&out) catch |e| switch (e) {
         // The reader answers a quiet field with a mute or bad status.
         error.Status, error.Timeout => return null,
         else => return e,
     };
-    const target = core.parseTarget(resp) catch |e| switch (e) {
+    const target = protocol.parseTarget(resp) catch |e| switch (e) {
         error.NoTarget => return null,
         else => return e,
     };
@@ -278,7 +278,7 @@ pub fn main(init: std.process.Init) !void {
     defer real.close();
 
     var fake_reader: fake.Reader = .{};
-    var usb: core.Usb = undefined;
+    var usb: protocol.Usb = undefined;
 
     if (opts.fake) {
         if (opts.demo) fake_reader.demo = .init(io);
@@ -314,8 +314,8 @@ pub fn main(init: std.process.Init) !void {
         .other_lines = if (opts.fake) &fake_reader.log_lines else null,
     };
 
-    var dev = core.Device.init(usb);
-    var fw_buf: [core.max_frame]u8 = undefined;
+    var dev = protocol.Device.init(usb);
+    var fw_buf: [protocol.max_frame]u8 = undefined;
 
     const fw = blk: {
         dev.setup() catch |e| break :blk e;

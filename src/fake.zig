@@ -3,7 +3,7 @@
 
 const std = @import("std");
 
-const core = @import("core.zig");
+const protocol = @import("protocol.zig");
 const term = @import("term.zig");
 
 /// A tag the demo cycle can place on the fake reader.
@@ -75,7 +75,7 @@ pub const Reader = struct {
     packet_size: usize = 64,
     transceive_echo: bool = true,
 
-    led: ?core.Led = null,
+    led: ?protocol.Led = null,
     powered_on: bool = false,
     released: bool = false,
     next_status: ?u16 = null, // one-shot APDU status injection
@@ -89,16 +89,16 @@ pub const Reader = struct {
     log_lines: usize = 0, // lines printed so far, so callers can tell when the log moved on
 
     seq: u8 = 0,
-    pending: [core.max_frame]u8 = undefined,
+    pending: [protocol.max_frame]u8 = undefined,
     pending_len: usize = 0,
     pending_off: usize = 0,
 
-    pub fn usb(self: *Reader) core.Usb {
+    pub fn usb(self: *Reader) protocol.Usb {
         return .{ .ctx = self, .writeFn = writeFn, .readFn = readFn };
     }
 
     fn reply(self: *Reader, payload: []const u8) void {
-        const frame = core.buildCcid(&self.pending, 0x80, payload, self.seq) catch unreachable;
+        const frame = protocol.buildCcid(&self.pending, 0x80, payload, self.seq) catch unreachable;
 
         self.pending_len = frame.len;
         self.pending_off = 0;
@@ -111,7 +111,7 @@ pub const Reader = struct {
     }
 
     fn replyMute(self: *Reader) void {
-        const frame = core.buildCcid(&self.pending, 0x80, &.{}, self.seq) catch unreachable;
+        const frame = protocol.buildCcid(&self.pending, 0x80, &.{}, self.seq) catch unreachable;
 
         self.pending_len = frame.len;
         self.pending_off = 0;
@@ -119,7 +119,7 @@ pub const Reader = struct {
     }
 
     fn replyData(self: *Reader, data: []const u8) void {
-        var buf: [core.max_frame]u8 = undefined;
+        var buf: [protocol.max_frame]u8 = undefined;
 
         @memcpy(buf[0..data.len], data);
 
@@ -130,7 +130,7 @@ pub const Reader = struct {
     }
 
     fn pn532Reply(self: *Reader, cmd: u8, params: []const u8) void {
-        var buf: [core.max_frame]u8 = undefined;
+        var buf: [protocol.max_frame]u8 = undefined;
 
         buf[0] = 0xd5;
         buf[1] = cmd +% 1;
@@ -185,7 +185,7 @@ pub const Reader = struct {
             },
             0x40 => { // InDataExchange: target number + data
                 if (self.transceive_echo and params.len > 1) {
-                    var buf: [core.max_frame]u8 = undefined;
+                    var buf: [protocol.max_frame]u8 = undefined;
 
                     buf[0] = 0x00; // status: OK
 
@@ -289,7 +289,7 @@ pub const Reader = struct {
     }
 
     /// The fake has no LED or buzzer, so say what the real reader would do.
-    fn logFeedback(self: *Reader, led: core.Led) void {
+    fn logFeedback(self: *Reader, led: protocol.Led) void {
         const green_blink = led.state & 0xa0 == 0xa0; // blink mask + initial on
         const red_blink = led.state & 0x50 == 0x50;
 
@@ -372,7 +372,7 @@ pub const Reader = struct {
 
 // -- Tests: the whole driver against the fake, no hardware -----------------
 
-fn readFrame(usb: core.Usb, buf: []u8) ![]const u8 {
+fn readFrame(usb: protocol.Usb, buf: []u8) ![]const u8 {
     var n: usize = 0;
 
     while (n < 10) n += try usb.read(buf[n..], 1000);
@@ -385,9 +385,9 @@ fn readFrame(usb: core.Usb, buf: []u8) ![]const u8 {
     return buf[0..n];
 }
 
-fn runOp(fake: *Reader, engine: *core.OpEngine, op: core.Op, data: []const u8, result: []u8) ![]const u8 {
-    var tx: [core.max_frame]u8 = undefined;
-    var scratch: [core.max_frame]u8 = undefined;
+fn runOp(fake: *Reader, engine: *protocol.Engine, op: protocol.Op, data: []const u8, result: []u8) ![]const u8 {
+    var tx: [protocol.max_frame]u8 = undefined;
+    var scratch: [protocol.max_frame]u8 = undefined;
     var frame_len = try engine.begin(op, data, &tx);
 
     while (true) {
@@ -395,7 +395,7 @@ fn runOp(fake: *Reader, engine: *core.OpEngine, op: core.Op, data: []const u8, r
 
         _ = try usb.write(tx[0..frame_len], 1000);
 
-        var rx: [core.max_frame]u8 = undefined;
+        var rx: [protocol.max_frame]u8 = undefined;
 
         const frame = try readFrame(usb, &rx);
         const step = try engine.feed(frame, &scratch);
@@ -417,16 +417,16 @@ fn runOp(fake: *Reader, engine: *core.OpEngine, op: core.Op, data: []const u8, r
 
 test "fake reader: setup, firmware and target UID" {
     var fake = Reader{};
-    var dev = core.Device.init(fake.usb());
+    var dev = protocol.Device.init(fake.usb());
 
     try dev.setup();
     try std.testing.expect(fake.powered_on);
 
-    var out: [core.max_frame]u8 = undefined;
+    var out: [protocol.max_frame]u8 = undefined;
 
     try std.testing.expectEqualSlices(u8, &.{ 0x32, 0x01, 0x06, 0x07 }, try dev.firmwareVersion(&out));
 
-    const target = try core.parseTarget(try dev.poll(&out));
+    const target = try protocol.parseTarget(try dev.poll(&out));
 
     try std.testing.expectEqualSlices(u8, &fake.uid, target.uid);
     try dev.release();
@@ -435,39 +435,39 @@ test "fake reader: setup, firmware and target UID" {
 
 test "fake reader: no target reports NoTarget" {
     var fake = Reader{ .has_target = false };
-    var dev = core.Device.init(fake.usb());
+    var dev = protocol.Device.init(fake.usb());
 
     try dev.setup();
 
-    var out: [core.max_frame]u8 = undefined;
+    var out: [protocol.max_frame]u8 = undefined;
 
     const resp = try dev.poll(&out);
 
-    try std.testing.expectError(error.NoTarget, core.parseTarget(resp));
+    try std.testing.expectError(error.NoTarget, protocol.parseTarget(resp));
 }
 
 test "fake reader: 61xx GET RESPONSE chain" {
     var fake = Reader{};
-    var dev = core.Device.init(fake.usb());
+    var dev = protocol.Device.init(fake.usb());
 
     try dev.setup();
 
-    var out: [core.max_frame]u8 = undefined;
+    var out: [protocol.max_frame]u8 = undefined;
 
     try std.testing.expectEqualStrings(fake.reader_version, try dev.readerVersion(&out));
 }
 
 test "fake reader: transceive and LED control" {
     var fake = Reader{};
-    var dev = core.Device.init(fake.usb());
+    var dev = protocol.Device.init(fake.usb());
 
     try dev.setup();
 
-    var out: [core.max_frame]u8 = undefined;
+    var out: [protocol.max_frame]u8 = undefined;
 
     try std.testing.expectEqualSlices(u8, &.{ 0x00, 0xaa, 0xbb }, try dev.transceive(&.{ 0xaa, 0xbb }, &out));
 
-    const led: core.Led = .{ .state = 0xab, .t1 = 2, .t2 = 1, .repeat = 1, .buzzer = 1 };
+    const led: protocol.Led = .{ .state = 0xab, .t1 = 2, .t2 = 1, .repeat = 1, .buzzer = 1 };
 
     try dev.setLed(led);
     try std.testing.expectEqual(led, fake.led.?);
@@ -475,8 +475,8 @@ test "fake reader: transceive and LED control" {
 
 test "fake reader: injected error status" {
     var fake = Reader{ .next_status = 0x6382 };
-    var dev = core.Device.init(fake.usb());
-    var out: [core.max_frame]u8 = undefined;
+    var dev = protocol.Device.init(fake.usb());
+    var out: [protocol.max_frame]u8 = undefined;
 
     const result = dev.firmwareVersion(&out);
 
@@ -485,23 +485,23 @@ test "fake reader: injected error status" {
 
 test "fake reader: short USB packets are reassembled" {
     var fake = Reader{ .packet_size = 7 };
-    var dev = core.Device.init(fake.usb());
+    var dev = protocol.Device.init(fake.usb());
 
     try dev.setup();
 
-    var out: [core.max_frame]u8 = undefined;
+    var out: [protocol.max_frame]u8 = undefined;
 
     try std.testing.expectEqualSlices(u8, &.{ 0x32, 0x01, 0x06, 0x07 }, try dev.firmwareVersion(&out));
 }
 
 test "fake reader: drives the WASM op engine too" {
     var fake = Reader{};
-    var engine = core.OpEngine{};
-    var out: [core.max_frame]u8 = undefined;
+    var engine = protocol.Engine{};
+    var out: [protocol.max_frame]u8 = undefined;
 
     try std.testing.expectEqualSlices(u8, &.{ 0x32, 0x01, 0x06, 0x07 }, try runOp(&fake, &engine, .pn532_version, &.{}, &out));
 
-    const target = try core.parseTarget(try runOp(&fake, &engine, .poll, &.{}, &out));
+    const target = try protocol.parseTarget(try runOp(&fake, &engine, .poll, &.{}, &out));
 
     try std.testing.expectEqualSlices(u8, &fake.uid, target.uid);
 
@@ -524,12 +524,12 @@ test "demo cycle: empty, tags, removal and a direct swap, then repeat" {
 
 test "fake reader: demo tag changes what a poll returns" {
     var fake = Reader{};
-    var dev = core.Device.init(fake.usb());
-    var out: [core.max_frame]u8 = undefined;
+    var dev = protocol.Device.init(fake.usb());
+    var out: [protocol.max_frame]u8 = undefined;
 
     fake.setDemoTag(demoTagAt(7000));
-    try std.testing.expectEqualSlices(u8, &.{ 0xb3, 0x71, 0x0c, 0x5e }, (try core.parseTarget(try dev.poll(&out))).uid);
+    try std.testing.expectEqualSlices(u8, &.{ 0xb3, 0x71, 0x0c, 0x5e }, (try protocol.parseTarget(try dev.poll(&out))).uid);
 
     fake.setDemoTag(null);
-    try std.testing.expectError(error.NoTarget, core.parseTarget(try dev.poll(&out)));
+    try std.testing.expectError(error.NoTarget, protocol.parseTarget(try dev.poll(&out)));
 }

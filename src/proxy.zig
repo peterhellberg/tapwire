@@ -15,7 +15,7 @@
 
 const std = @import("std");
 
-const core = @import("core.zig");
+const protocol = @import("protocol.zig");
 const fake = @import("fake.zig");
 const term = @import("term.zig");
 const libusb = @import("libusb.zig");
@@ -187,7 +187,7 @@ fn respond(
 fn serveConnection(
     io: std.Io,
     stream: net.Stream,
-    usb: core.Usb,
+    usb: protocol.Usb,
 ) !void {
     var recv_buf: [head_buffer_size]u8 = undefined;
     var send_buf: [head_buffer_size]u8 = undefined;
@@ -237,19 +237,19 @@ fn serveConnection(
     }
 
     // Read and validate one CCID command before touching USB.
-    var cmd: [core.max_frame]u8 = undefined;
+    var cmd: [protocol.max_frame]u8 = undefined;
 
     const frame = readBody(&request, &cmd) orelse {
         return respond(&request, "bad request body\n", .bad_request, cors);
     };
 
-    if (!core.validCcidCommand(frame)) {
+    if (!protocol.validCcidCommand(frame)) {
         return respond(&request, "invalid CCID command\n", .bad_request, cors);
     }
 
-    var reply_buf: [core.max_frame]u8 = undefined;
+    var reply_buf: [protocol.max_frame]u8 = undefined;
 
-    const reply = core.exchangeCcid(usb, frame, &reply_buf, io_timeout_ms) catch |e| {
+    const reply = protocol.exchangeCcid(usb, frame, &reply_buf, io_timeout_ms) catch |e| {
         term.print(.err, "tapwire-proxy: CCID exchange failed ({s})", .{@errorName(e)});
 
         return respond(&request, "reader I/O failed\n", .internal_server_error, cors);
@@ -325,7 +325,7 @@ pub fn main(init: std.process.Init) !void {
     defer real.close();
 
     var fake_reader: fake.Reader = .{};
-    var usb: core.Usb = undefined;
+    var usb: protocol.Usb = undefined;
 
     if (isFake) {
         if (isDemo) fake_reader.demo = .init(io);
@@ -473,11 +473,11 @@ test "validCcidCommand checks the header length" {
     };
 
     try std.testing.expect(
-        core.validCcidCommand(&frame),
+        protocol.validCcidCommand(&frame),
     );
 
     try std.testing.expect(
-        !core.validCcidCommand(frame[0..14]),
+        !protocol.validCcidCommand(frame[0..14]),
     );
 
     var bad = frame;
@@ -485,7 +485,7 @@ test "validCcidCommand checks the header length" {
     bad[1] = 6;
 
     try std.testing.expect(
-        !core.validCcidCommand(&bad),
+        !protocol.validCcidCommand(&bad),
     );
 }
 
@@ -540,7 +540,7 @@ test "exchangeCcid reassembles a split CCID reply" {
             return chunk.len;
         }
 
-        fn usb(self: *@This()) core.Usb {
+        fn usb(self: *@This()) protocol.Usb {
             return .{
                 .ctx = self,
                 .writeFn = writeFn,
@@ -551,13 +551,13 @@ test "exchangeCcid reassembles a split CCID reply" {
 
     var fakeUSB = FakeUsb{};
 
-    var buf: [core.max_frame]u8 = undefined;
+    var buf: [protocol.max_frame]u8 = undefined;
 
     const cmd = [_]u8{
         0x6f, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0xff,
     };
 
-    const reply = try core.exchangeCcid(
+    const reply = try protocol.exchangeCcid(
         fakeUSB.usb(),
         &cmd,
         &buf,

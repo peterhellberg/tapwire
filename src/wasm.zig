@@ -9,17 +9,18 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
-const core = @import("core.zig");
+
+const protocol = @import("protocol.zig");
 
 const allocator = if (builtin.cpu.arch == .wasm32) std.heap.wasm_allocator else std.heap.page_allocator;
 
-var engine: core.OpEngine = .{};
+var engine: protocol.Engine = .{};
 
 fn needIo(n: usize) i32 {
     return -@as(i32, @intCast(n)) - 2;
 }
 
-fn fail(e: core.Error) i32 {
+fn fail(e: protocol.Error) i32 {
     engine.last_error = e;
 
     return -1;
@@ -36,9 +37,9 @@ export fn tapwire_free(ptr: ?[*]u8, size: u32) void {
 }
 
 export fn tapwire_begin(op: u32, data: [*]const u8, data_len: u32, out: [*]u8, cap: u32) i32 {
-    if (op > @backingInt(core.Op.set_led)) return fail(error.BadArgument);
+    if (op > @backingInt(protocol.Op.set_led)) return fail(error.BadArgument);
 
-    const kind: core.Op = @fromBackingInt(@intCast(op));
+    const kind: protocol.Op = @fromBackingInt(@intCast(op));
     const n = engine.begin(kind, data[0..data_len], out[0..cap]) catch |e| return fail(e);
 
     return needIo(n);
@@ -59,7 +60,7 @@ export fn tapwire_last_error() i32 {
 
 /// Extract the UID from an unwrapped InListPassiveTarget response.
 export fn tapwire_parse_target(resp: [*]const u8, resp_len: u32, uid_out: [*]u8, cap: u32) i32 {
-    const target = core.parseTarget(resp[0..resp_len]) catch |e| return fail(e);
+    const target = protocol.parseTarget(resp[0..resp_len]) catch |e| return fail(e);
 
     if (target.uid.len > cap) return fail(error.Overflow);
 
@@ -69,22 +70,22 @@ export fn tapwire_parse_target(resp: [*]const u8, resp_len: u32, uid_out: [*]u8,
 }
 
 test "wasm ABI: full poll exchange" {
-    var tx: [core.max_frame]u8 = undefined;
-    var out: [core.max_frame]u8 = undefined;
+    var tx: [protocol.max_frame]u8 = undefined;
+    var out: [protocol.max_frame]u8 = undefined;
 
-    const code = tapwire_begin(@backingInt(core.Op.poll), &.{}, 0, &tx, tx.len);
+    const code = tapwire_begin(@backingInt(protocol.Op.poll), &.{}, 0, &tx, tx.len);
 
     try std.testing.expect(code < -1);
     try std.testing.expectEqual(@as(usize, 19), @as(usize, @intCast(-code - 2)));
 
     var rbuf: [64]u8 = undefined;
 
-    const reply = core.buildCcid(&rbuf, 0x80, &.{ 0xd5, 0x4b, 1, 1, 0x04, 0x00, 0x08, 4, 0xde, 0xad, 0xbe, 0xef, 0x90, 0x00 }, 0) catch unreachable;
+    const reply = protocol.buildCcid(&rbuf, 0x80, &.{ 0xd5, 0x4b, 1, 1, 0x04, 0x00, 0x08, 4, 0xde, 0xad, 0xbe, 0xef, 0x90, 0x00 }, 0) catch unreachable;
     const done = tapwire_feed(reply.ptr, @intCast(reply.len), &out, @intCast(out.len));
 
     try std.testing.expect(done >= 0);
 
-    const target = try core.parseTarget(out[0..@intCast(done)]);
+    const target = try protocol.parseTarget(out[0..@intCast(done)]);
 
     try std.testing.expectEqualSlices(u8, &.{ 0xde, 0xad, 0xbe, 0xef }, target.uid);
 }

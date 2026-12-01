@@ -4,7 +4,7 @@
 const std = @import("std");
 
 const abi = @import("abi.zig");
-const core = @import("core.zig");
+const protocol = @import("protocol.zig");
 const term = @import("term.zig");
 
 pub const Native = struct {
@@ -13,7 +13,7 @@ pub const Native = struct {
     ep_out: i32 = 0,
     max_packet: usize = 64,
 
-    pub fn open() core.Error!Native {
+    pub fn open() protocol.Error!Native {
         abi.init();
 
         var self = Native{};
@@ -26,7 +26,7 @@ pub const Native = struct {
             while (dev) |d| {
                 const desc = d.descriptor;
 
-                if (desc.idVendor == core.VID_ACS and core.isSupportedPid(desc.idProduct)) {
+                if (desc.idVendor == protocol.VID_ACS and protocol.isSupportedPid(desc.idProduct)) {
                     found = true;
 
                     if (self.tryOpen(d)) return self;
@@ -120,7 +120,7 @@ pub const Native = struct {
         return @intCast(n);
     }
 
-    pub fn usb(self: *Native) core.Usb {
+    pub fn usb(self: *Native) protocol.Usb {
         return .{ .ctx = self, .writeFn = writeFn, .readFn = readFn };
     }
 
@@ -135,7 +135,7 @@ pub const Native = struct {
 };
 
 /// Explain a failed open instead of blaming the cable for a permission problem.
-pub fn reportOpenError(prefix: []const u8, e: core.Error) void {
+pub fn reportOpenError(prefix: []const u8, e: protocol.Error) void {
     switch (e) {
         error.AccessDenied => {
             term.print(.err, "{s}ACR122U PICC Interface found, but interface 0 could not be claimed.", .{prefix});

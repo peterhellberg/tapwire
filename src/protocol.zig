@@ -7,7 +7,7 @@
 //!   reply: 80 <len:le32> slot seq status error 00 | D5 <cmd+1> <params> 90 00
 //!
 //! Nothing here does I/O: `Device` uses a synchronous `Usb` pipe (native),
-//! while `OpEngine` reports each needed USB transfer to its caller (browser).
+//! while `Engine` reports each needed USB transfer to its caller (browser).
 
 const std = @import("std");
 
@@ -481,7 +481,7 @@ pub const FeedResult = union(enum) {
     need_io: usize,
 };
 
-pub const OpEngine = struct {
+pub const Engine = struct {
     op: Op = .pn532_version,
     step: u8 = 0,
     seq: u8 = 0,
@@ -494,7 +494,7 @@ pub const OpEngine = struct {
     sw: u16 = 0x9000,
     last_error: Error = error.Protocol,
 
-    pub fn errorCode(self: *const OpEngine) i32 {
+    pub fn errorCode(self: *const Engine) i32 {
         return switch (self.last_error) {
             error.Io => 1,
             error.Timeout => 2,
@@ -509,13 +509,13 @@ pub const OpEngine = struct {
         };
     }
 
-    fn nextSeq(self: *OpEngine) u8 {
+    fn nextSeq(self: *Engine) u8 {
         self.seq +%= 1;
 
         return self.seq;
     }
 
-    fn expectedCmd(self: *const OpEngine) ?u8 {
+    fn expectedCmd(self: *const Engine) ?u8 {
         return switch (self.op) {
             .pn532_version => 0x02,
             .poll => 0x4a,
@@ -526,11 +526,11 @@ pub const OpEngine = struct {
         };
     }
 
-    fn hasMoreSteps(self: *const OpEngine) bool {
+    fn hasMoreSteps(self: *const Engine) bool {
         return self.op == .init and self.step < 4;
     }
 
-    fn makeStep(self: *OpEngine, buf: []u8) Error![]const u8 {
+    fn makeStep(self: *Engine, buf: []u8) Error![]const u8 {
         var apdu_buf: [261]u8 = undefined;
 
         const seq = self.nextSeq();
@@ -585,7 +585,7 @@ pub const OpEngine = struct {
         }
     }
 
-    pub fn begin(self: *OpEngine, op: Op, data: []const u8, out: []u8) Error!usize {
+    pub fn begin(self: *Engine, op: Op, data: []const u8, out: []u8) Error!usize {
         if (data.len > self.params.len) return error.BadArgument;
 
         if (op == .set_led and data.len != Led.len) return error.BadArgument;
@@ -608,13 +608,13 @@ pub const OpEngine = struct {
         return frame.len;
     }
 
-    fn catchError(self: *OpEngine, e: Error) Error {
+    fn catchError(self: *Engine, e: Error) Error {
         self.last_error = e;
 
         return e;
     }
 
-    pub fn feed(self: *OpEngine, frame: []const u8, out: []u8) Error!FeedResult {
+    pub fn feed(self: *Engine, frame: []const u8, out: []u8) Error!FeedResult {
         return self.feedStep(frame, out) catch |e| switch (e) {
             // ACR122 firmware may mute on InRelease; match Device.release.
             error.Timeout, error.Status => if (self.op == .release) .{ .done = 0 } else e,
@@ -622,7 +622,7 @@ pub const OpEngine = struct {
         };
     }
 
-    fn feedStep(self: *OpEngine, frame: []const u8, out: []u8) Error!FeedResult {
+    fn feedStep(self: *Engine, frame: []const u8, out: []u8) Error!FeedResult {
         const ccid = parseCcid(frame) catch |e| return self.catchError(e);
 
         // CCID power-on answer is a SlotStatus message, not an APDU.
@@ -837,8 +837,8 @@ test "parseTarget extracts UID" {
     try std.testing.expectEqual(@as(u8, 0x08), t.sel_res);
 }
 
-test "OpEngine drives a single PN532 operation" {
-    var e = OpEngine{};
+test "Engine drives a single PN532 operation" {
+    var e = Engine{};
     var tx: [max_frame]u8 = undefined;
     var out: [max_frame]u8 = undefined;
 
@@ -856,8 +856,8 @@ test "OpEngine drives a single PN532 operation" {
     try std.testing.expectEqualSlices(u8, &.{ 0x32, 0x01, 0x07, 0xff }, out[0..res.done]);
 }
 
-test "OpEngine set_led builds the ACR122U LED APDU" {
-    var e = OpEngine{};
+test "Engine set_led builds the ACR122U LED APDU" {
+    var e = Engine{};
     var tx: [max_frame]u8 = undefined;
     var out: [max_frame]u8 = undefined;
 
@@ -874,8 +874,8 @@ test "OpEngine set_led builds the ACR122U LED APDU" {
     try std.testing.expectEqual(@as(usize, 0), res.done);
 }
 
-test "OpEngine release tolerates a muted reply" {
-    var e = OpEngine{};
+test "Engine release tolerates a muted reply" {
+    var e = Engine{};
     var tx: [max_frame]u8 = undefined;
     var out: [max_frame]u8 = undefined;
 
@@ -892,8 +892,8 @@ test "OpEngine release tolerates a muted reply" {
     try std.testing.expectEqual(@as(usize, 0), res.done);
 }
 
-test "OpEngine init runs four CCID steps" {
-    var e = OpEngine{};
+test "Engine init runs four CCID steps" {
+    var e = Engine{};
     var tx: [max_frame]u8 = undefined;
     var out: [max_frame]u8 = undefined;
 
