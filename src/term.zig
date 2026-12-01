@@ -39,5 +39,6 @@ pub fn print(style: Style, comptime fmt: []const u8, args: anytype) void {
         std.fmt.bufPrint(&buf, "{s}" ++ fmt ++ "\x1b[0m\n", .{style.sgr()} ++ args)
     else
         std.fmt.bufPrint(&buf, fmt ++ "\n", args);
+
     std.debug.print("{s}", .{line catch "(log line too long)\n"});
 }
