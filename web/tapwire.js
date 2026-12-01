@@ -132,9 +132,17 @@ export class Tapwire {
     await this.run(Op.setLed, new Uint8Array([state, t1, t2, repeat, buzzer]));
   }
 
-  // Short green flash with a beep, leaving the red LED untouched.
-  async signal() {
-    await this.setLed({ state: 0xa8, t1: 2, t2: 1, repeat: 1, buzzer: 1 });
+  // Tag-read feedback: a short green flash and/or a 200 ms beep. The red LED
+  // is never touched; with both off nothing is sent.
+  async signal({ flash = true, beep = true } = {}) {
+    if (!flash && !beep) return;
+    await this.setLed({
+      state: flash ? 0xa8 : 0x00, // 0x00 changes no LED, only times the buzzer
+      t1: 2,
+      t2: 1,
+      repeat: 1,
+      buzzer: beep ? 1 : 0,
+    });
   }
 
   async close() {

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tapwire · NFC in the browser</title>
+  <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -41,7 +42,7 @@
           </div>
         </section>
 
-        <section class="card">
+        <section class="card tag-card">
           <h2>Tag</h2>
           <div class="tag" id="tag" data-state="empty">
             <div class="tag-icon" id="tag-icon"></div>
@@ -66,38 +67,46 @@
             <summary>Settings</summary>
 
             <div class="settings">
-              <label class="field">
-                <span>Proxy URL</span>
-                <input id="proxy-url" type="url" spellcheck="false" autocomplete="off">
-                <small id="proxy-url-hint">Changes reconnect automatically.</small>
-              </label>
-              <label class="switch">
-                <input type="checkbox" id="feedback" switch role="switch" checked>
-                Flash and beep when a new tag is read
-              </label>
+              <label class="setting-label" for="proxy-url">Proxy</label>
+              <input id="proxy-url" type="url" spellcheck="false" autocomplete="off" aria-describedby="proxy-url-hint">
+              <small class="setting-hint" id="proxy-url-hint">Changes reconnect automatically.</small>
+
+              <span class="setting-label" id="feedback-label">On new tag</span>
+              <div class="toggles" role="group" aria-labelledby="feedback-label">
+                <label class="switch">
+                  <input type="checkbox" id="flash" switch role="switch" checked>
+                  Flash
+                </label>
+                <label class="switch">
+                  <input type="checkbox" id="beep" switch role="switch" checked>
+                  Beep
+                </label>
+              </div>
             </div>
+          </details>
+        </section>
 
-            <details class="help" id="help">
-              <summary>Help</summary>
-              <h3>Running the proxy</h3>
-              <ol class="steps">
-                <li>Build everything with <code>zig build</code>.</li>
-                <li>
-                  Start the proxy: <code>sudo ./zig-out/bin/tapwire-proxy</code>.
-                  On macOS <code>sudo</code> is needed to take the reader from the system
-                  CCID driver; on Linux a udev rule for vendor <code>072f</code> avoids it.
-                </li>
-                <li>No reader? Add <code>--fake</code> for a software one that always has a tag.</li>
-                <li>This page connects on its own and keeps retrying until the proxy answers. Serve it from <code>localhost</code> or HTTPS.</li>
-              </ol>
+        <section class="card help-card">
+          <details id="help">
+            <summary>Help</summary>
+            <h3>Running the proxy</h3>
+            <ol class="steps">
+              <li>Build everything with <code>zig build</code>.</li>
+              <li>
+                Start the proxy: <code>sudo ./zig-out/bin/tapwire-proxy</code>.
+                On macOS <code>sudo</code> is needed to take the reader from the system
+                CCID driver; on Linux a udev rule for vendor <code>072f</code> avoids it.
+              </li>
+              <li>No reader? Add <code>--fake</code> for a software one that always has a tag.</li>
+              <li>This page connects on its own and keeps retrying until the proxy answers. Serve it from <code>localhost</code> or HTTPS.</li>
+            </ol>
 
-              <h3>Why a proxy?</h3>
-              <p>
-                Chrome blocks WebUSB access to smart-card readers and Firefox has no
-                WebUSB at all. The proxy forwards raw reader frames over loopback, so the
-                driver itself still runs here in the page, in Chrome, Firefox and Safari.
-              </p>
-            </details>
+            <h3>Why a proxy?</h3>
+            <p>
+              Chrome blocks WebUSB access to smart-card readers and Firefox has no
+              WebUSB at all. The proxy forwards raw reader frames over loopback, so the
+              driver itself still runs here in the page, in Chrome, Firefox and Safari.
+            </p>
           </details>
         </section>
       </aside>

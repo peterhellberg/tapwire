@@ -21,7 +21,8 @@ let busy = false;      // the proxy serves one exchange at a time
 // -- Settings, remembered per browser -------------------------------------
 
 const proxyUrlEl = $("#proxy-url");
-const feedbackEl = $("#feedback");
+const flashEl = $("#flash");
+const beepEl = $("#beep");
 
 function load(key, fallback) {
   try {
@@ -60,7 +61,10 @@ function showProxyHost() {
 
 proxyUrlEl.value = load("proxyUrl", PROXY_URL);
 proxyUrlEl.placeholder = PROXY_URL;
-feedbackEl.checked = load("feedback", "on") === "on";
+// "feedback" is the older combined flash+beep setting; use it as the default.
+const legacyFeedback = load("feedback", "on");
+flashEl.checked = load("flash", legacyFeedback) === "on";
+beepEl.checked = load("beep", legacyFeedback) === "on";
 autoEl.checked = load("auto", "on") === "on";
 
 let urlTimer = null;
@@ -82,7 +86,8 @@ proxyUrlEl.oninput = () => {
   }, 800);
 };
 
-feedbackEl.onchange = () => save("feedback", feedbackEl.checked ? "on" : "off");
+flashEl.onchange = () => save("flash", flashEl.checked ? "on" : "off");
+beepEl.onchange = () => save("beep", beepEl.checked ? "on" : "off");
 
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join(" ");
 // Display and clipboard form of a UID: 04:0A:40:72:8C:58:85.
@@ -155,7 +160,7 @@ function showRemoved() {
 function showWaiting(waiting) {
   if (tagEl.dataset.state !== "empty" || lastUid) return;
   $("#uid").textContent = waiting ? "Waiting for tapwire-proxy…" : "Place a tag on the reader.";
-  $("#uid-hint").textContent = waiting ? "Settings › Help shows how to start it." : "";
+  $("#uid-hint").textContent = waiting ? "Open Help to see how to start it." : "";
 }
 
 function showNoTag() {
@@ -178,12 +183,13 @@ async function readTag() {
   }
 }
 
-// Green flash and beep on the reader. Cosmetic, so failures only get logged.
+// Green flash and/or beep on the reader, per Settings. Cosmetic, so failures
+// only get logged.
 async function signalTag() {
-  if (!feedbackEl.checked) return;
+  if (!flashEl.checked && !beepEl.checked) return;
   busy = true;
   try {
-    await reader.signal();
+    await reader.signal({ flash: flashEl.checked, beep: beepEl.checked });
   } catch (err) {
     log("err", "LED/buzzer failed", err.message ?? String(err));
   } finally {
@@ -206,6 +212,7 @@ function scheduleRetry(delay = RETRY_MS) {
 function updateControls() {
   connectBtn.textContent = reader ? "Reconnect" : "Connect";
   pollBtn.disabled = !reader || autoEl.checked;
+  pollBtn.title = !reader ? "Not connected" : autoEl.checked ? "Turn off Auto-read to read on demand" : "";
   pollBtn.classList.toggle("primary", !!reader && !autoEl.checked);
   connectBtn.classList.toggle("primary", !reader);
 }

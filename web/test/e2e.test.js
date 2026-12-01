@@ -43,6 +43,8 @@ try {
   assert.deepEqual([...await reader.transceive(new Uint8Array([0xaa, 0xbb]))], [0x00, 0xaa, 0xbb]);
   await reader.release();
   await reader.signal();
+  await reader.signal({ flash: false }); // beep only
+  await reader.signal({ beep: false }); // flash only
   await reader.setLed({ state: 0xff, t1: 1, t2: 1, repeat: 1, buzzer: 0 });
   await assert.rejects(reader.run(Op.setLed, new Uint8Array([1, 2, 3])), /driver error 7/);
   await reader.close();
