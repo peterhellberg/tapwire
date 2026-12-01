@@ -26,6 +26,7 @@ fn fail(e: core.Error) i32 {
 
 export fn tapwire_alloc(size: u32) ?[*]u8 {
     const bytes = allocator.alloc(u8, size) catch return null;
+
     return bytes.ptr;
 }
 
@@ -34,14 +35,16 @@ export fn tapwire_free(ptr: ?[*]u8, size: u32) void {
 }
 
 export fn tapwire_begin(op: u32, data: [*]const u8, data_len: u32, out: [*]u8, cap: u32) i32 {
-    if (op > @intFromEnum(core.Op.set_led)) return fail(error.BadArgument);
-    const kind: core.Op = @enumFromInt(op);
+    if (op > @backingInt(core.Op.set_led)) return fail(error.BadArgument);
+    const kind: core.Op = @fromBackingInt(@intCast(op));
     const n = engine.begin(kind, data[0..data_len], out[0..cap]) catch |e| return fail(e);
+
     return needIo(n);
 }
 
 export fn tapwire_feed(resp: [*]const u8, resp_len: u32, out: [*]u8, cap: u32) i32 {
     const result = engine.feed(resp[0..resp_len], out[0..cap]) catch |e| return fail(e);
+
     return switch (result) {
         .done => |n| @intCast(n),
         .need_io => |n| needIo(n),
@@ -55,6 +58,7 @@ export fn tapwire_last_error() i32 {
 /// Extract the UID from an unwrapped InListPassiveTarget response.
 export fn tapwire_parse_target(resp: [*]const u8, resp_len: u32, uid_out: [*]u8, cap: u32) i32 {
     const target = core.parseTarget(resp[0..resp_len]) catch |e| return fail(e);
+
     if (target.uid.len > cap) return fail(error.Overflow);
     @memcpy(uid_out[0..target.uid.len], target.uid);
     return @intCast(target.uid.len);
@@ -63,7 +67,7 @@ export fn tapwire_parse_target(resp: [*]const u8, resp_len: u32, uid_out: [*]u8,
 test "wasm ABI: full poll exchange" {
     var tx: [core.max_frame]u8 = undefined;
     var out: [core.max_frame]u8 = undefined;
-    const code = tapwire_begin(@intFromEnum(core.Op.poll), &.{}, 0, &tx, tx.len);
+    const code = tapwire_begin(@backingInt(core.Op.poll), &.{}, 0, &tx, tx.len);
     try std.testing.expect(code < -1);
     try std.testing.expectEqual(@as(usize, 19), @as(usize, @intCast(-code - 2)));
 
