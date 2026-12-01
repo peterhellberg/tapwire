@@ -7,7 +7,7 @@
 //!   reply: 80 <len:le32> slot seq status error 00 | D5 <cmd+1> <params> 90 00
 //!
 //! Nothing here does I/O: `Device` uses a synchronous `Usb` pipe (native),
-//! while `OpEngine` reports each needed USB transfer to its caller (WebUSB).
+//! while `OpEngine` reports each needed USB transfer to its caller (browser).
 
 const std = @import("std");
 
@@ -192,6 +192,32 @@ pub fn parseTarget(resp: []const u8) Error!Target {
     };
 }
 
+/// ACR122U bi-color LED and buzzer control parameters.
+///
+/// `state` (P2) bits: 0 final red, 1 final green, 2 red mask, 3 green mask,
+/// 4 initial red blink, 5 initial green blink, 6 red blink mask,
+/// 7 green blink mask. `t1`/`t2` are the initial/toggle blink durations in
+/// 100 ms units. `buzzer`: 0 off, 1 during T1, 2 during T2, 3 during both.
+pub const Led = struct {
+    state: u8,
+    t1: u8,
+    t2: u8,
+    repeat: u8,
+    buzzer: u8,
+
+    pub const len = 5;
+
+    pub fn fromBytes(b: []const u8) Error!Led {
+        if (b.len != len) return error.BadArgument;
+        return .{ .state = b[0], .t1 = b[1], .t2 = b[2], .repeat = b[3], .buzzer = b[4] };
+    }
+};
+
+/// FF 00 40 <state> 04 <t1> <t2> <repeat> <buzzer>
+pub fn buildLedApdu(buf: []u8, led: Led) Error![]const u8 {
+    return buildApdu(buf, 0xff, 0x00, 0x40, led.state, &.{ led.t1, led.t2, led.repeat, led.buzzer }, null);
+}
+
 pub fn isSupportedPid(pid: u16) bool {
     return switch (pid) {
         0x2200, 0x2214, 0x2234, 0x90cc => true, // ACR122U / ACR1222 / Touchatag
@@ -313,16 +339,20 @@ pub const Device = struct {
         };
     }
 
-    pub fn setLed(self: *Device, led: u8, buzzer: u8, blink: u8) !void {
-        // FF 00 40 00 03 <led> <buzzer> <blink>
-        const a = [_]u8{ 0xff, 0x00, 0x40, 0x00, 0x03, led, buzzer, blink };
+    /// ACR122U bi-color LED and buzzer control; see `buildLedApdu`.
+    pub fn setLed(self: *Device, led: Led) !void {
+        var apdu_buf: [9]u8 = undefined;
         var out: [16]u8 = undefined;
 
-        _ = try self.apdu(&a, &out, 1000);
+        _ = self.apdu(try buildLedApdu(&apdu_buf, led), &out, 1000) catch |e| {
+            // The reader answers 90 <LED state>, not 90 00.
+            if (e == error.Status and self.sw >> 8 == 0x90) return;
+            return e;
+        };
     }
 };
 
-// -- Split-phase engine (WebUSB) -------------------------------------------
+// -- Split-phase engine (browser) ------------------------------------------
 // Each begin()/feed() either asks the caller for one USB write+read pair or
 // returns the finished result. No blocking, no SharedArrayBuffer needed.
 
@@ -429,8 +459,8 @@ pub const OpEngine = struct {
                 return buildCcid(buf, msg_xfr, a, seq);
             },
             .set_led => {
-                if (self.params_len < 3) return error.BadArgument;
-                const a = try buildApdu(&apdu_buf, 0xff, 0x40, 0x00, 0x00, self.params[0..3], null);
+                const led = try Led.fromBytes(self.params[0..self.params_len]);
+                const a = try buildLedApdu(&apdu_buf, led);
 
                 return buildCcid(buf, msg_xfr, a, seq);
             },
@@ -440,7 +470,7 @@ pub const OpEngine = struct {
     pub fn begin(self: *OpEngine, op: Op, data: []const u8, out: []u8) Error!usize {
         if (data.len > self.params.len) return error.BadArgument;
 
-        if (op == .set_led and data.len != 3) return error.BadArgument;
+        if (op == .set_led and data.len != Led.len) return error.BadArgument;
 
         if (op == .transceive and data.len == 0) return error.BadArgument;
         self.op = op;
@@ -463,6 +493,14 @@ pub const OpEngine = struct {
     }
 
     pub fn feed(self: *OpEngine, frame: []const u8, out: []u8) Error!FeedResult {
+        return self.feedStep(frame, out) catch |e| switch (e) {
+            // ACR122 firmware may mute on InRelease; match Device.release.
+            error.Timeout, error.Status => if (self.op == .release) .{ .done = 0 } else e,
+            else => e,
+        };
+    }
+
+    fn feedStep(self: *OpEngine, frame: []const u8, out: []u8) Error!FeedResult {
         const ccid = parseCcid(frame) catch |e| return self.catchError(e);
 
         // CCID power-on answer is a SlotStatus message, not an APDU.
@@ -490,7 +528,8 @@ pub const OpEngine = struct {
             return .{ .need_io = next.len };
         }
 
-        if (sw1 != 0x90 or sw2 != 0x00) {
+        // LED control answers 90 <LED state> rather than 90 00.
+        if (sw1 != 0x90 or (sw2 != 0x00 and self.op != .set_led)) {
             self.last_error = error.Status;
             return error.Status;
         }
@@ -650,6 +689,37 @@ test "OpEngine drives a single PN532 operation" {
     const res = try e.feed(reply, &out);
     try std.testing.expect(res == .done);
     try std.testing.expectEqualSlices(u8, &.{ 0x32, 0x01, 0x07, 0xff }, out[0..res.done]);
+}
+
+test "OpEngine set_led builds the ACR122U LED APDU" {
+    var e = OpEngine{};
+    var tx: [max_frame]u8 = undefined;
+    var out: [max_frame]u8 = undefined;
+
+    try std.testing.expectError(error.BadArgument, e.begin(.set_led, &.{ 1, 2, 3 }, &tx));
+
+    const n = try e.begin(.set_led, &.{ 0xa8, 2, 1, 1, 1 }, &tx);
+    try std.testing.expectEqualSlices(u8, &.{ 0xff, 0x00, 0x40, 0xa8, 0x04, 2, 1, 1, 1 }, tx[10..n]);
+
+    var rbuf: [64]u8 = undefined;
+    const res = try e.feed(ccidReply(&rbuf, &.{ 0x90, 0x02 }), &out);
+    try std.testing.expectEqual(@as(usize, 0), res.done);
+}
+
+test "OpEngine release tolerates a muted reply" {
+    var e = OpEngine{};
+    var tx: [max_frame]u8 = undefined;
+    var out: [max_frame]u8 = undefined;
+
+    _ = try e.begin(.release, &.{}, &tx);
+
+    var rbuf: [64]u8 = undefined;
+    var mute = buildCcid(&rbuf, msg_slot_status, &.{}, 0) catch unreachable;
+    rbuf[8] = 0xfe; // ICC_MUTE
+    mute = rbuf[0..mute.len];
+
+    const res = try e.feed(mute, &out);
+    try std.testing.expectEqual(@as(usize, 0), res.done);
 }
 
 test "OpEngine init runs three CCID steps" {

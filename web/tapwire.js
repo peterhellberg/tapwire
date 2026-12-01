@@ -124,8 +124,17 @@ export class Tapwire {
     await this.run(Op.release);
   }
 
-  async setLed(led, buzzer, blink) {
-    await this.run(Op.setLed, new Uint8Array([led, buzzer, blink]));
+  // ACR122U LED/buzzer control: `state` is the P2 bitmask (bit 0 final red,
+  // 1 final green, 2 red mask, 3 green mask, 4 initial red blink, 5 initial
+  // green blink, 6 red blink mask, 7 green blink mask); t1/t2 are blink
+  // durations in 100 ms units; buzzer 0 off, 1 during T1, 2 during T2, 3 both.
+  async setLed({ state, t1 = 1, t2 = 1, repeat = 1, buzzer = 0 }) {
+    await this.run(Op.setLed, new Uint8Array([state, t1, t2, repeat, buzzer]));
+  }
+
+  // Short green flash with a beep, leaving the red LED untouched.
+  async signal() {
+    await this.setLed({ state: 0xa8, t1: 2, t2: 1, repeat: 1, buzzer: 1 });
   }
 
   async close() {

@@ -1,7 +1,7 @@
 //! WebAssembly ABI for the browser.
 //!
-//! WebUSB is async, so the module never calls into JS. `tapwire_begin` returns
-//! the CCID frame to send; JS performs transferOut/transferIn and calls
+//! Browser I/O is async, so the module never calls into JS. `tapwire_begin`
+//! returns the CCID frame to send; JS exchanges it through the proxy and calls
 //! `tapwire_feed` with the reply. Repeat until a result (>= 0) comes back.
 //!
 //! Return convention: -1 = error (see tapwire_last_error), <= -2 = need USB

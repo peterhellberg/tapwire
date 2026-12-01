@@ -14,7 +14,7 @@ pub const Fake = struct {
     packet_size: usize = 64,
     transceive_echo: bool = true,
 
-    led: [3]u8 = .{ 0, 0, 0 },
+    led: ?core.Led = null,
     powered_on: bool = false,
     released: bool = false,
     next_status: ?u16 = null, // one-shot APDU status injection
@@ -135,9 +135,12 @@ pub const Fake = struct {
             }
         } else if (ins == 0x00 and p1 == 0x51) { // PICC operating parameters
             self.status(0x90, 0x00);
-        } else if (ins == 0x00 and p1 == 0x40) { // LED / buzzer: FF 00 40 00
-            if (data.len >= 3) @memcpy(self.led[0..], data[0..3]);
-            self.status(0x90, 0x00);
+        } else if (ins == 0x00 and p1 == 0x40) { // LED / buzzer: FF 00 40 P2 04
+            if (data.len != 4) return self.status(0x6a, 0x80);
+            const state = apdu[3];
+            self.led = .{ .state = state, .t1 = data[0], .t2 = data[1], .repeat = data[2], .buzzer = data[3] };
+            // Real readers answer 90 <current LED state>.
+            self.status(0x90, state & 0x03);
         } else {
             self.status(0x6d, 0x00);
         }
@@ -247,8 +250,9 @@ test "fake reader: transceive and LED control" {
     try dev.setup();
     var out: [core.max_frame]u8 = undefined;
     try std.testing.expectEqualSlices(u8, &.{ 0x00, 0xaa, 0xbb }, try dev.transceive(&.{ 0xaa, 0xbb }, &out));
-    try dev.setLed(0x01, 0x02, 0x03);
-    try std.testing.expectEqualSlices(u8, &.{ 0x01, 0x02, 0x03 }, &fake.led);
+    const led: core.Led = .{ .state = 0xab, .t1 = 2, .t2 = 1, .repeat = 1, .buzzer = 1 };
+    try dev.setLed(led);
+    try std.testing.expectEqual(led, fake.led.?);
 }
 
 test "fake reader: injected error status" {
