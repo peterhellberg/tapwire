@@ -37,8 +37,8 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(proxy_exe);
 
     const run_proxy = b.addRunArtifact(proxy_exe);
-    run_proxy.addPassthruArgs(); // zig build run-proxy -- --fake
-    b.step("run-proxy", "Serve the reader over loopback HTTP for the browser").dependOn(&run_proxy.step);
+    run_proxy.addPassthruArgs(); // zig build proxy -- --fake
+    b.step("proxy", "Serve the reader over loopback HTTP for the browser").dependOn(&run_proxy.step);
 
     // Protocol tests, including the fake reader. No hardware needed.
     const test_mod = b.createModule(.{
