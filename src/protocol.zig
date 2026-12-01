@@ -354,7 +354,39 @@ pub const Device = struct {
     /// Turn both LEDs off (red and green masks set, final states off), so the
     /// reader starts from a known state instead of whatever it powered up in.
     pub fn ledsOff(self: *Device) !void {
-        try self.setLed(.{ .state = 0x0c, .t1 = 0, .t2 = 0, .repeat = 0, .buzzer = 0 });
+        try self.indicate(.off, false, false);
+    }
+
+    /// What the reader's LEDs say to someone standing next to it, following
+    /// the ACR122U's own convention of red for idle and green for a card.
+    pub const Indicator = enum {
+        /// Nothing is polling.
+        off,
+        /// Polling, no tag in the field: red steady.
+        ready,
+        /// A tag is in the field: green steady, red off. `flash` blinks
+        /// green first and `beep` sounds the buzzer, for a new tag.
+        present,
+        /// About to give up on an error: red blinks three times, then off.
+        failed,
+    };
+
+    pub fn indicate(self: *Device, indicator: Indicator, flash: bool, beep: bool) !void {
+        // state bits: 0 final red, 1 final green, 2 red mask, 3 green mask,
+        // 4 initial red blink, 5 initial green blink, 6/7 red/green blink mask.
+        const both_masks = 0x0c;
+        try self.setLed(switch (indicator) {
+            .off => .{ .state = both_masks, .t1 = 0, .t2 = 0, .repeat = 0, .buzzer = 0 },
+            .ready => .{ .state = both_masks | 0x01, .t1 = 0, .t2 = 0, .repeat = 0, .buzzer = 0 },
+            .present => .{
+                .state = both_masks | 0x02 | @as(u8, if (flash) 0xa0 else 0x00),
+                .t1 = 2,
+                .t2 = 1,
+                .repeat = 1,
+                .buzzer = if (beep) 1 else 0,
+            },
+            .failed => .{ .state = both_masks | 0x50, .t1 = 2, .t2 = 2, .repeat = 3, .buzzer = 0 },
+        });
     }
 
     /// Tag-read feedback, matching `signal()` in web/tapwire.js: a short

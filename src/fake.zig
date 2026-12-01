@@ -73,7 +73,8 @@ pub const Fake = struct {
     next_status: ?u16 = null, // one-shot APDU status injection
     mute_once: bool = false, // one-shot ICC_MUTE at the CCID layer
     demo: ?Demo = null, // when set, polls follow `demo_script` over time
-    log_feedback: bool = false, // print tag changes and FLASH/BEEP, standing in for the hardware
+    log_feedback: bool = false, // print tag changes and FLASH/BEEP/LED, standing in for the hardware
+    log_prefix: []const u8 = "tapwire-proxy",
     logged_uid: [7]u8 = undefined, // last tag state printed, to log changes only
     logged_uid_len: ?u8 = null, // null: nothing printed yet; 0: no tag
 
@@ -210,7 +211,7 @@ pub const Fake = struct {
             if (data.len != 4) return self.status(0x6a, 0x80);
             const state = apdu[3];
             self.led = .{ .state = state, .t1 = data[0], .t2 = data[1], .repeat = data[2], .buzzer = data[3] };
-            if (self.log_feedback) logFeedback(self.led.?);
+            if (self.log_feedback) self.logFeedback(self.led.?);
             // Real readers answer 90 <current LED state>.
             self.status(0x90, state & 0x03);
         } else {
@@ -227,9 +228,9 @@ pub const Fake = struct {
             if (prev == len and std.mem.eql(u8, self.logged_uid[0..prev], uid)) return;
         }
         if (len == 0) {
-            if (self.logged_uid_len != null) std.debug.print("tapwire-proxy: fake TAG removed\n", .{});
+            if (self.logged_uid_len != null) std.debug.print("{s}: fake TAG removed\n", .{self.log_prefix});
         } else {
-            std.debug.print("tapwire-proxy: fake TAG ", .{});
+            std.debug.print("{s}: fake TAG ", .{self.log_prefix});
             for (uid, 0..) |b, i| std.debug.print("{s}{X:0>2}", .{ if (i == 0) "" else ":", b });
             std.debug.print("\n", .{});
         }
@@ -238,11 +239,12 @@ pub const Fake = struct {
     }
 
     /// The fake has no LED or buzzer, so say what the real reader would do.
-    fn logFeedback(led: core.Led) void {
+    fn logFeedback(self: *Fake, led: core.Led) void {
         const green_blink = led.state & 0xa0 == 0xa0; // blink mask + initial on
         const red_blink = led.state & 0x50 == 0x50;
         if (green_blink or red_blink) {
-            std.debug.print("tapwire-proxy: fake FLASH {s} {d} ms x{d}\n", .{
+            std.debug.print("{s}: fake FLASH {s} {d} ms x{d}\n", .{
+                self.log_prefix,
                 if (green_blink and red_blink) "green+red" else if (green_blink) "green" else "red",
                 @as(u32, led.t1) * 100,
                 led.repeat,
@@ -254,7 +256,16 @@ pub const Fake = struct {
                 2 => @as(u32, led.t2) * 100,
                 else => (@as(u32, led.t1) + led.t2) * 100,
             };
-            std.debug.print("tapwire-proxy: fake BEEP {d} ms x{d}\n", .{ ms, led.repeat });
+            std.debug.print("{s}: fake BEEP {d} ms x{d}\n", .{ self.log_prefix, ms, led.repeat });
+        }
+        // Steady state each LED ends in, for the LEDs this command sets.
+        const red_set = led.state & 0x04 != 0;
+        const green_set = led.state & 0x08 != 0;
+        if (red_set or green_set) {
+            std.debug.print("{s}: fake LED", .{self.log_prefix});
+            if (red_set) std.debug.print(" red={s}", .{if (led.state & 0x01 != 0) "on" else "off"});
+            if (green_set) std.debug.print(" green={s}", .{if (led.state & 0x02 != 0) "on" else "off"});
+            std.debug.print("\n", .{});
         }
     }
 
