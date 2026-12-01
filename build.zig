@@ -21,6 +21,23 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(native_exe);
     b.step("run", "Open the reader and poll for a tag").dependOn(&run.step);
 
+    // Native HTTP bridge: lets browsers without usable WebUSB reach the reader.
+    const proxy_mod = b.createModule(.{
+        .root_source_file = b.path("src/proxy.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const proxy_exe = b.addExecutable(.{
+        .name = "tapwire-proxy",
+        .root_module = proxy_mod,
+    });
+    proxy_mod.linkSystemLibrary("usb", .{});
+    b.installArtifact(proxy_exe);
+
+    const run_proxy = b.addRunArtifact(proxy_exe);
+    b.step("run-proxy", "Serve the reader over loopback HTTP for the browser").dependOn(&run_proxy.step);
+
     // Protocol tests, including the fake reader. No hardware needed.
     const test_mod = b.createModule(.{
         .root_source_file = b.path("tests.zig"),
