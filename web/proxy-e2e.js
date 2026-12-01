@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { Acr122 } from "./tapwire.js";
+import { Tapwire } from "./tapwire.js";
 
 const wasmBytes = await readFile(new URL("../zig-out/bin/tapwire.wasm", import.meta.url));
 const { instance } = await WebAssembly.instantiate(wasmBytes, {});
@@ -36,7 +36,7 @@ try {
   const good = await fetch(`${baseUrl}/health`, { headers: { Origin: "http://localhost:8000" } });
   assert.equal(good.status, 200);
 
-  const reader = await Acr122.connectProxy(wasm, exchangeUrl);
+  const reader = await Tapwire.connect(wasm, exchangeUrl);
   await reader.setup();
   assert.deepEqual([...await reader.firmwareVersion()], [0x32, 0x01, 0x06, 0x07]);
   assert.deepEqual([...await reader.poll()], [0x04, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6]);

@@ -19,7 +19,6 @@
   </p>
   <button id="connect">Connect via proxy</button>
   <button id="poll" disabled>Poll for tag</button>
-  <button id="webusb">WebUSB (legacy)</button>
   <pre id="log"></pre>
   <small>
     Chrome blocks this CCID reader as a "protected class" device and Firefox
@@ -27,7 +26,7 @@
     unchanged; only the USB transport differs.
   </small>
   <script type="module">
-    import { Acr122, loadWasm } from "./tapwire.js";
+    import { Tapwire, loadWasm } from "./tapwire.js";
 
     const logEl = document.querySelector("#log");
     const pollBtn = document.querySelector("#poll");
@@ -39,19 +38,16 @@
     async function connect(kind) {
       try {
         const wasm = await loadWasm("../zig-out/bin/tapwire.wasm");
-        reader = kind === "proxy"
-          ? await Acr122.connectProxy(wasm)
-          : await Acr122.connect(wasm);
+        reader = await Tapwire.connect(wasm);
         await reader.setup();
-        log(`${kind} connected; PN532 firmware: ${hex(await reader.firmwareVersion())}`);
+        log(`proxy connected; PN532 firmware: ${hex(await reader.firmwareVersion())}`);
         pollBtn.disabled = false;
       } catch (err) {
-        log(`${kind} connect failed: ${err}`);
+        log(`proxy connect failed: ${err}`);
       }
     }
 
-    document.querySelector("#connect").onclick = () => connect("proxy");
-    document.querySelector("#webusb").onclick = () => connect("WebUSB");
+    document.querySelector("#connect").onclick = () => connect();
 
     pollBtn.onclick = async () => {
       try {

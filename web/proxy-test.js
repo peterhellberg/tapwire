@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { Acr122, ProxyTransport } from "./tapwire.js";
+import { Tapwire, ProxyTransport } from "./tapwire.js";
 import { FakeDevice } from "./fake.js";
 
 const wasmBytes = await readFile(new URL("../zig-out/bin/tapwire.wasm", import.meta.url));
@@ -38,7 +38,7 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const url = `http://127.0.0.1:${server.address().port}/exchange`;
 
 try {
-  const reader = await Acr122.connectProxy(wasm, url);
+  const reader = await Tapwire.connect(wasm, url);
   await reader.setup();
   assert.deepEqual([...await reader.firmwareVersion()], [0x32, 0x01, 0x06, 0x07]);
   assert.deepEqual([...await reader.poll()], [0xde, 0xad, 0xbe, 0xef]);

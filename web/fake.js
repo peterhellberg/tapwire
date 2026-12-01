@@ -11,23 +11,7 @@ export function ccid(payload) {
 export class FakeDevice {
   constructor() {
     this.request = null;
-    this.configuration = {
-      interfaces: [{
-        alternates: [{
-          interfaceClass: 0x0b,
-          endpoints: [
-            { type: "bulk", direction: "out", endpointNumber: 2 },
-            { type: "bulk", direction: "in", endpointNumber: 0x82 },
-          ],
-        }],
-      }],
-    };
   }
-
-  async open() {}
-  async selectConfiguration() {}
-  async claimInterface() {}
-  async close() {}
 
   async transferOut(_ep, bytes) {
     this.request = bytes;

@@ -1,7 +1,7 @@
 // Browser glue for the Zig WASM protocol engine.
-// Protocol logic stays in WASM; the transport moves CCID frames. Two
-// transports are available: WebUSB (blocked for CCID devices in Chrome and
-// unsupported in Firefox) and the native HTTP proxy (works in both).
+// Protocol logic stays in WASM; the transport moves CCID frames via the
+// native HTTP proxy (WebUSB was removed: Chrome blocks CCID devices and
+// Firefox does not implement WebUSB at all).
 
 export const Op = Object.freeze({
   init: 0,
@@ -13,7 +13,7 @@ export const Op = Object.freeze({
   setLed: 6,
 });
 
-export const PROXY_URL = "http://127.0.0.1:8765/exchange";
+export const PROXY_URL = "http://localhost:8765/exchange";
 
 const OUT_CAP = 1024;
 
@@ -22,64 +22,6 @@ function checkCcidFrame(bytes) {
   const len = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(1, true);
   if (10 + len !== bytes.byteLength) throw new Error("malformed CCID frame from transport");
   return bytes;
-}
-
-// WebUSB transport. Kept for browsers/devices where it is permitted.
-export class WebUsbTransport {
-  constructor(device, epOut, epIn) {
-    this.device = device;
-    this.epOut = epOut;
-    this.epIn = epIn;
-  }
-
-  static async connect() {
-    const device = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x072f }] });
-    await device.open();
-    await device.selectConfiguration(1);
-    await device.claimInterface(0);
-    const alternates = device.configuration.interfaces[0].alternates;
-    const iface = alternates.find((a) => a.interfaceClass === 0x0b) ?? alternates[0];
-    const epOut = iface.endpoints.find((e) => e.type === "bulk" && e.direction === "out");
-    const epIn = iface.endpoints.find((e) => e.type === "bulk" && e.direction === "in");
-    if (!epOut || !epIn) throw new Error("reader has no bulk endpoints");
-    return new WebUsbTransport(device, epOut.endpointNumber, epIn.endpointNumber);
-  }
-
-  // One CCID frame in, one CCID frame out (handles multi-packet replies).
-  async exchange(request) {
-    await this.device.transferOut(this.epOut, request);
-    const chunks = [];
-    let received = 0;
-    const take = async (count) => {
-      while (received < count) {
-        const result = await this.device.transferIn(this.epIn, 64);
-        const view = new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength);
-        if (view.byteLength === 0) throw new Error("USB read returned no data");
-        chunks.push(view.slice());
-        received += view.byteLength;
-      }
-    };
-    await take(10);
-    const header = new Uint8Array(received);
-    let offset = 0;
-    for (const chunk of chunks) {
-      header.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    const total = 10 + new DataView(header.buffer).getUint32(1, true);
-    await take(total);
-    const frame = new Uint8Array(total);
-    offset = 0;
-    for (const chunk of chunks) {
-      frame.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return frame;
-  }
-
-  async close() {
-    await this.device.close();
-  }
 }
 
 // Transport for tapwire-proxy: each CCID exchange is one POST to loopback.
@@ -106,20 +48,14 @@ export class ProxyTransport {
   }
 }
 
-export class Acr122 {
+export class Tapwire {
   constructor(wasm, transport) {
     this.wasm = wasm;
     this.transport = transport;
   }
 
-  // Original WebUSB entry point (Chrome/Edge only, and blocked for CCID).
-  static async connect(wasm) {
-    return new Acr122(wasm, await WebUsbTransport.connect());
-  }
-
-  // Recommended entry point: works in Chrome, Firefox and Safari.
-  static async connectProxy(wasm, url = PROXY_URL) {
-    return new Acr122(wasm, new ProxyTransport(url));
+  static async connect(wasm, url = PROXY_URL) {
+    return new Tapwire(wasm, new ProxyTransport(url));
   }
 
   exchange(request) {
