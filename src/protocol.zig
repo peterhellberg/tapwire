@@ -351,6 +351,12 @@ pub const Device = struct {
         };
     }
 
+    /// Turn both LEDs off (red and green masks set, final states off), so the
+    /// reader starts from a known state instead of whatever it powered up in.
+    pub fn ledsOff(self: *Device) !void {
+        try self.setLed(.{ .state = 0x0c, .t1 = 0, .t2 = 0, .repeat = 0, .buzzer = 0 });
+    }
+
     /// Tag-read feedback, matching `signal()` in web/tapwire.js: a short
     /// green flash and/or a 200 ms beep. The red LED is never touched.
     pub fn signal(self: *Device, flash: bool, beep: bool) !void {
