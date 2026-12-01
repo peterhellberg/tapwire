@@ -101,12 +101,8 @@ extern fn usb_find_devices() i32;
 extern fn usb_get_busses() ?*usb_bus;
 extern fn usb_open(dev: *usb_device) ?*usb_dev_handle;
 extern fn usb_close(dev: *usb_dev_handle) i32;
-extern fn usb_set_configuration(dev: *usb_dev_handle, configuration: i32) i32;
 extern fn usb_claim_interface(dev: *usb_dev_handle, interface: i32) i32;
 extern fn usb_release_interface(dev: *usb_dev_handle, interface: i32) i32;
-extern fn usb_set_altinterface(dev: *usb_dev_handle, alternate: i32) i32;
-extern fn usb_reset(dev: *usb_dev_handle) i32;
-extern fn usb_clear_halt(dev: *usb_dev_handle, ep: i32) i32;
 extern fn usb_detach_kernel_driver_np(dev: *usb_dev_handle, interface: i32) i32;
 extern fn usb_bulk_write(dev: *usb_dev_handle, ep: i32, bytes: [*]const u8, size: i32, timeout: i32) i32;
 extern fn usb_bulk_read(dev: *usb_dev_handle, ep: i32, bytes: [*]u8, size: i32, timeout: i32) i32;
@@ -144,14 +140,6 @@ pub fn claim(handle: *usb_dev_handle) bool {
 
 pub fn release(handle: *usb_dev_handle) void {
     _ = usb_release_interface(handle, 0);
-}
-
-pub fn reset(handle: *usb_dev_handle) i32 {
-    return usb_reset(handle);
-}
-
-pub fn clearHalt(handle: *usb_dev_handle, ep: i32) void {
-    _ = usb_clear_halt(handle, ep);
 }
 
 pub fn write(handle: *usb_dev_handle, ep: i32, bytes: []const u8, timeout_ms: u32) i32 {

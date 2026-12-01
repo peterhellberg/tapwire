@@ -47,9 +47,19 @@ pub const NativeUsb = struct {
             return false;
         }
 
-        const cfg = dev.config orelse return true;
-        const iface = if (cfg.interface) |i| i[0] else return true;
-        const alt = if (iface.altsetting) |a| a[0] else return true;
+        if (!self.findEndpoints(dev)) {
+            self.close();
+            return false;
+        }
+
+        return true;
+    }
+
+    fn findEndpoints(self: *NativeUsb, dev: *libusb.usb_device) bool {
+        const cfg = dev.config orelse return false;
+        const iface = if (cfg.interface) |i| i[0] else return false;
+        const alt = if (iface.altsetting) |a| a[0] else return false;
+
         var i: usize = 0;
 
         while (i < alt.bNumEndpoints) : (i += 1) {
@@ -76,10 +86,12 @@ pub const NativeUsb = struct {
 
         if (n < 0) return error.Io;
         const written: usize = @intCast(n);
+        if (written != bytes.len) return error.Io;
+
         // Terminate a full packet with a ZLP. libusb-0.1 (including the
         // libusb-compat layer used on macOS) does not add one itself.
-        if (written % self.max_packet == 0) {
-            _ = libusb.write(handle, self.ep_out, &.{}, timeout_ms);
+        if (written != 0 and written % self.max_packet == 0) {
+            if (libusb.write(handle, self.ep_out, &.{}, timeout_ms) < 0) return error.Io;
         }
 
         return written;
