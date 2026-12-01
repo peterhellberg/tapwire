@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const core = @import("protocol.zig");
+const term = @import("term.zig");
 const libusb = @import("libusb_abi.zig");
 
 pub const NativeUsb = struct {
@@ -123,12 +124,11 @@ pub const NativeUsb = struct {
 /// Explain a failed open instead of blaming the cable for a permission problem.
 pub fn reportOpenError(prefix: []const u8, e: core.Error) void {
     switch (e) {
-        error.AccessDenied => std.debug.print(
-            "{s}ACR122U PICC Interface found, but interface 0 could not be claimed.\n" ++
-                "{s}On macOS, run with sudo so libusb can detach the system CCID driver.\n",
-            .{ prefix, prefix },
-        ),
-        error.NoDevice => std.debug.print("{s}no ACR122U PICC Interface found (check the USB connection)\n", .{prefix}),
-        else => std.debug.print("{s}could not open ACR122U PICC Interface ({s})\n", .{ prefix, @errorName(e) }),
+        error.AccessDenied => {
+            term.print(.err, "{s}ACR122U PICC Interface found, but interface 0 could not be claimed.", .{prefix});
+            term.print(.err, "{s}On macOS, run with sudo so libusb can detach the system CCID driver.", .{prefix});
+        },
+        error.NoDevice => term.print(.err, "{s}no ACR122U PICC Interface found (check the USB connection)", .{prefix}),
+        else => term.print(.err, "{s}could not open ACR122U PICC Interface ({s})", .{ prefix, @errorName(e) }),
     }
 }

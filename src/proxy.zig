@@ -17,6 +17,7 @@ const std = @import("std");
 const core = @import("protocol.zig");
 const native = @import("libusb.zig");
 const Fake = @import("fake.zig").Fake;
+const term = @import("term.zig");
 
 const http = std.http;
 const net = std.Io.net;
@@ -243,7 +244,7 @@ fn serveConnection(
     var reply_buf: [core.max_frame]u8 = undefined;
 
     const reply = core.exchangeCcid(usb, frame, &reply_buf, io_timeout_ms) catch |e| {
-        std.debug.print("tapwire-proxy: CCID exchange failed ({s})\n", .{@errorName(e)});
+        term.print(.err, "tapwire-proxy: CCID exchange failed ({s})", .{@errorName(e)});
 
         return respond(&request, "reader I/O failed\n", .internal_server_error, cors);
     };
@@ -266,6 +267,8 @@ fn usage() void {
 pub fn main(init: std.process.Init) !void {
     const alloc = init.arena.allocator();
     const io = init.io;
+
+    term.init(io, init.environ_map);
 
     var port: u16 = default_port;
     var fake = false;
@@ -297,10 +300,7 @@ pub fn main(init: std.process.Init) !void {
             usage();
             return;
         } else {
-            std.debug.print(
-                "tapwire-proxy: unknown option: {s}\n",
-                .{arg},
-            );
+            term.print(.err, "tapwire-proxy: unknown option: {s}", .{arg});
 
             usage();
             return error.BadArgument;
@@ -320,8 +320,9 @@ pub fn main(init: std.process.Init) !void {
         fake_reader.log_feedback = true;
         usb = fake_reader.usb();
 
-        std.debug.print(
-            "tapwire-proxy: using software reader (no hardware){s}\n",
+        term.print(
+            .muted,
+            "tapwire-proxy: using software reader (no hardware){s}",
             .{if (demo) ", demo cycle" else ""},
         );
     } else {
@@ -354,20 +355,14 @@ pub fn main(init: std.process.Init) !void {
 
     while (true) {
         var stream = server.accept(io) catch |e| {
-            std.debug.print(
-                "tapwire-proxy: accept failed ({s})\n",
-                .{@errorName(e)},
-            );
+            term.print(.err, "tapwire-proxy: accept failed ({s})", .{@errorName(e)});
 
             // An accept error is currently treated as fatal.
             return;
         };
 
         serveConnection(io, stream, usb) catch |e| {
-            std.debug.print(
-                "tapwire-proxy: connection closed ({s})\n",
-                .{@errorName(e)},
-            );
+            term.print(.err, "tapwire-proxy: connection closed ({s})", .{@errorName(e)});
         };
 
         stream.close(io);

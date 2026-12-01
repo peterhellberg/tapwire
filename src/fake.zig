@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const core = @import("protocol.zig");
+const term = @import("term.zig");
 
 /// A tag the demo cycle can place on the fake reader.
 pub const DemoTag = struct {
@@ -75,8 +76,10 @@ pub const Fake = struct {
     demo: ?Demo = null, // when set, polls follow `demo_script` over time
     log_feedback: bool = false, // print tag changes and FLASH/BEEP/LED, standing in for the hardware
     log_prefix: []const u8 = "tapwire-proxy",
+    log_tags: bool = true, // with log_feedback: also print tag changes (the CLI has its own)
     logged_uid: [7]u8 = undefined, // last tag state printed, to log changes only
     logged_uid_len: ?u8 = null, // null: nothing printed yet; 0: no tag
+    log_lines: usize = 0, // lines printed so far, so callers can tell when the log moved on
 
     seq: u8 = 0,
     pending: [core.max_frame]u8 = undefined,
@@ -143,7 +146,7 @@ pub const Fake = struct {
             0x02 => self.pn532Reply(cmd, &self.firmware),
             0x4a => { // InListPassiveTarget
                 if (self.demo) |demo| self.setDemoTag(demoTagAt(demo.elapsedMs()));
-                if (self.log_feedback) self.logTagChange();
+                if (self.log_feedback and self.log_tags) self.logTagChange();
                 if (!self.has_target) {
                     self.pn532Reply(cmd, &.{0});
                     return;
@@ -228,11 +231,18 @@ pub const Fake = struct {
             if (prev == len and std.mem.eql(u8, self.logged_uid[0..prev], uid)) return;
         }
         if (len == 0) {
-            if (self.logged_uid_len != null) std.debug.print("{s}: fake TAG removed\n", .{self.log_prefix});
+            if (self.logged_uid_len != null) {
+                term.print(.muted, "{s}: fake TAG removed", .{self.log_prefix});
+                self.log_lines += 1;
+            }
         } else {
-            std.debug.print("{s}: fake TAG ", .{self.log_prefix});
-            for (uid, 0..) |b, i| std.debug.print("{s}{X:0>2}", .{ if (i == 0) "" else ":", b });
-            std.debug.print("\n", .{});
+            var text: [3 * 7]u8 = undefined;
+            var n: usize = 0;
+            for (uid, 0..) |b, i| {
+                n += (std.fmt.bufPrint(text[n..], "{s}{X:0>2}", .{ if (i == 0) "" else ":", b }) catch unreachable).len;
+            }
+            term.print(.muted, "{s}: fake TAG {s}", .{ self.log_prefix, text[0..n] });
+            self.log_lines += 1;
         }
         @memcpy(self.logged_uid[0..len], uid);
         self.logged_uid_len = len;
@@ -243,12 +253,13 @@ pub const Fake = struct {
         const green_blink = led.state & 0xa0 == 0xa0; // blink mask + initial on
         const red_blink = led.state & 0x50 == 0x50;
         if (green_blink or red_blink) {
-            std.debug.print("{s}: fake FLASH {s} {d} ms x{d}\n", .{
+            term.print(.muted, "{s}: fake FLASH {s} {d} ms x{d}", .{
                 self.log_prefix,
                 if (green_blink and red_blink) "green+red" else if (green_blink) "green" else "red",
                 @as(u32, led.t1) * 100,
                 led.repeat,
             });
+            self.log_lines += 1;
         }
         if (led.buzzer != 0) {
             const ms: u32 = switch (led.buzzer) {
@@ -256,16 +267,17 @@ pub const Fake = struct {
                 2 => @as(u32, led.t2) * 100,
                 else => (@as(u32, led.t1) + led.t2) * 100,
             };
-            std.debug.print("{s}: fake BEEP {d} ms x{d}\n", .{ self.log_prefix, ms, led.repeat });
+            term.print(.muted, "{s}: fake BEEP {d} ms x{d}", .{ self.log_prefix, ms, led.repeat });
+            self.log_lines += 1;
         }
         // Steady state each LED ends in, for the LEDs this command sets.
         const red_set = led.state & 0x04 != 0;
         const green_set = led.state & 0x08 != 0;
         if (red_set or green_set) {
-            std.debug.print("{s}: fake LED", .{self.log_prefix});
-            if (red_set) std.debug.print(" red={s}", .{if (led.state & 0x01 != 0) "on" else "off"});
-            if (green_set) std.debug.print(" green={s}", .{if (led.state & 0x02 != 0) "on" else "off"});
-            std.debug.print("\n", .{});
+            const red: []const u8 = if (!red_set) "" else if (led.state & 0x01 != 0) " red=on" else " red=off";
+            const green: []const u8 = if (!green_set) "" else if (led.state & 0x02 != 0) " green=on" else " green=off";
+            term.print(.muted, "{s}: fake LED{s}{s}", .{ self.log_prefix, red, green });
+            self.log_lines += 1;
         }
     }
 
