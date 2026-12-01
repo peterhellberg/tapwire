@@ -15,23 +15,31 @@ pub const NativeUsb = struct {
         libusb.init();
 
         var self = NativeUsb{};
+        var found = false;
         var bus = libusb.busses();
+
         while (bus) |b| {
             var dev = b.devices;
             while (dev) |d| {
                 const desc = d.descriptor;
                 if (desc.idVendor == core.VID_ACS and core.isSupportedPid(desc.idProduct)) {
+                    found = true;
+
                     if (self.tryOpen(d)) return self;
                 }
+
                 dev = d.next;
             }
+
             bus = b.next;
         }
-        return error.NoDevice;
+
+        return if (found) error.AccessDenied else error.NoDevice;
     }
 
     fn tryOpen(self: *NativeUsb, dev: *libusb.usb_device) bool {
         const handle = libusb.open(dev) orelse return false;
+
         self.handle = handle;
         if (!libusb.claim(handle)) {
             libusb.close(handle);
@@ -43,9 +51,11 @@ pub const NativeUsb = struct {
         const iface = if (cfg.interface) |i| i[0] else return true;
         const alt = if (iface.altsetting) |a| a[0] else return true;
         var i: usize = 0;
+
         while (i < alt.bNumEndpoints) : (i += 1) {
             const ep = alt.endpoint orelse break;
             const e = ep[i];
+
             if ((e.bmAttributes & 0x03) != 2) continue; // bulk only
             const addr = e.bEndpointAddress;
             if ((addr & 0x80) != 0) {
@@ -55,6 +65,7 @@ pub const NativeUsb = struct {
                 self.max_packet = @max(1, e.wMaxPacketSize);
             }
         }
+
         return self.ep_in != 0 and self.ep_out != 0;
     }
 
@@ -62,12 +73,15 @@ pub const NativeUsb = struct {
         const self: *NativeUsb = @ptrCast(@alignCast(ctx));
         const handle = self.handle orelse return error.Io;
         const n = libusb.write(handle, self.ep_out, bytes, timeout_ms);
+
         if (n < 0) return error.Io;
         const written: usize = @intCast(n);
-        // libusb 0.1 bulk-write quirk: terminate a full packet with a ZLP.
+        // Terminate a full packet with a ZLP. libusb-0.1 (including the
+        // libusb-compat layer used on macOS) does not add one itself.
         if (written % self.max_packet == 0) {
             _ = libusb.write(handle, self.ep_out, &.{}, timeout_ms);
         }
+
         return written;
     }
 
@@ -77,6 +91,7 @@ pub const NativeUsb = struct {
         // Read one USB packet at a time; callers loop until the CCID frame is complete.
         const n = libusb.read(handle, self.ep_in, buf[0..@min(buf.len, self.max_packet)], timeout_ms);
         if (n < 0) return if (n == -110) error.Timeout else error.Io;
+
         return @intCast(n);
     }
 
@@ -92,3 +107,16 @@ pub const NativeUsb = struct {
         }
     }
 };
+
+/// Explain a failed open instead of blaming the cable for a permission problem.
+pub fn reportOpenError(prefix: []const u8, e: core.Error) void {
+    switch (e) {
+        error.AccessDenied => std.debug.print(
+            "{s}ACR122U PICC Interface found, but interface 0 could not be claimed.\n" ++
+                "{s}On macOS, run with sudo so libusb can detach the system CCID driver.\n",
+            .{ prefix, prefix },
+        ),
+        error.NoDevice => std.debug.print("{s}no ACR122U PICC Interface found (check the USB connection)\n", .{prefix}),
+        else => std.debug.print("{s}could not open ACR122U PICC Interface ({s})\n", .{ prefix, @errorName(e) }),
+    }
+}

@@ -3,6 +3,11 @@
 
 const std = @import("std");
 
+/// libusb-0.1 declares `char dirname[PATH_MAX + 1]` / `filename[PATH_MAX + 1]`.
+/// PATH_MAX is 4096 on Linux but 1024 on macOS/BSD; getting this wrong shifts
+/// every later field of `usb_bus` and `usb_device`.
+const path_buf_len = std.c.PATH_MAX + 1;
+
 pub const usb_device_descriptor = extern struct {
     bLength: u8,
     bDescriptorType: u8,
@@ -70,7 +75,7 @@ pub const usb_config_descriptor = extern struct {
 pub const usb_bus = extern struct {
     next: ?*usb_bus,
     prev: ?*usb_bus,
-    dirname: [4097]u8,
+    dirname: [path_buf_len]u8,
     devices: ?*usb_device,
     location: u32,
     root_dev: ?*usb_device,
@@ -79,7 +84,7 @@ pub const usb_bus = extern struct {
 pub const usb_device = extern struct {
     next: ?*usb_device,
     prev: ?*usb_device,
-    filename: [4097]u8,
+    filename: [path_buf_len]u8,
     bus: ?*usb_bus,
     descriptor: usb_device_descriptor,
     config: ?*usb_config_descriptor,
@@ -126,10 +131,14 @@ pub fn close(handle: *usb_dev_handle) void {
 
 pub fn claim(handle: *usb_dev_handle) bool {
     // The kernel already selected configuration 1; re-selecting it wedges
-    // the ACR122's bulk endpoints. A kernel driver (pn533_usb on Linux) may
-    // own interface 0, so detach it only when the claim fails.
+    // the ACR122's bulk endpoints. A system driver may own interface 0
+    // (pn533_usb on Linux, the CCID driver on macOS), so detach it when the
+    // first claim fails. libusb-compat exports the detach symbol on both
+    // platforms; on macOS it needs root or a USB-capture entitlement.
     if (usb_claim_interface(handle, 0) >= 0) return true;
+
     _ = usb_detach_kernel_driver_np(handle, 0);
+
     return usb_claim_interface(handle, 0) >= 0;
 }
 
@@ -151,4 +160,12 @@ pub fn write(handle: *usb_dev_handle, ep: i32, bytes: []const u8, timeout_ms: u3
 
 pub fn read(handle: *usb_dev_handle, ep: i32, buf: []u8, timeout_ms: u32) i32 {
     return usb_bulk_read(handle, ep, buf.ptr, @intCast(buf.len), @intCast(timeout_ms));
+}
+
+test "libusb-0.1 bus/device layout follows the platform PATH_MAX" {
+    // libusb-0.1 uses PATH_MAX + 1 for both path buffers. On macOS that is
+    // 1025, not Linux's 4097; every field after it shifts accordingly.
+    const after_path = std.mem.alignForward(usize, 16 + path_buf_len, @alignOf(?*usb_bus));
+    try std.testing.expectEqual(after_path, @offsetOf(usb_bus, "devices"));
+    try std.testing.expectEqual(after_path, @offsetOf(usb_device, "bus"));
 }

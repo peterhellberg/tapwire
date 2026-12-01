@@ -20,16 +20,18 @@ fn hex(prefix: []const u8, bytes: []const u8) void {
     const digits = "0123456789abcdef";
     var buf: [512]u8 = undefined;
     const n = @min(bytes.len, buf.len / 2);
+
     for (bytes[0..n], 0..) |b, i| {
         buf[i * 2] = digits[b >> 4];
         buf[i * 2 + 1] = digits[b & 0xf];
     }
+
     std.debug.print("{s} {s}\n", .{ prefix, buf[0 .. n * 2] });
 }
 
 pub fn main() !void {
     var usb = native.NativeUsb.open() catch |e| {
-        std.debug.print("no ACR122 found ({s})\n", .{@errorName(e)});
+        native.reportOpenError("", e);
         return;
     };
     defer usb.close();
@@ -43,10 +45,11 @@ pub fn main() !void {
     var tries: usize = 5;
     while (tries > 0) : (tries -= 1) {
         const target: ?core.Target = blk: {
-            const resp = dev.poll(&out) catch |e| {
-                if (e == error.Status or e == error.Timeout) break :blk null;
-                return e;
+            const resp = dev.poll(&out) catch |e| switch (e) {
+                error.Status, error.Timeout => break :blk null,
+                else => return e,
             };
+
             break :blk core.parseTarget(resp) catch |e| {
                 std.debug.print("unparsed poll reply ({s}):", .{@errorName(e)});
                 for (resp) |b| std.debug.print(" {x:0>2}", .{b});
@@ -59,8 +62,10 @@ pub fn main() !void {
             try dev.release();
             return;
         }
+
         std.debug.print("no tag, retrying\n", .{});
         sleepMs(400);
     }
+
     std.debug.print("no tag detected\n", .{});
 }
