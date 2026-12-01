@@ -56,7 +56,7 @@ tag on the reader. The page connects by itself and reads tags automatically.
 > files in `web/` change. Any other static server works too, as long as the
 > page is opened from `localhost`.
 
-> [!TIP]
+> [!Note]
 > No reader at hand? Run `zig build proxy -- --fake` instead to bridge a
 > software ACR122U that always has a tag in the field, or
 > `zig build proxy -- --demo` for one whose tags arrive, leave and swap on a
@@ -65,7 +65,7 @@ tag on the reader. The page connects by itself and reads tags automatically.
 ## Requirements
 
 - [Zig](https://ziglang.org/) 0.17.1
-- libusb-0.1 for the native CLI and proxy (the browser module needs nothing)
+- libusb-0.1 for the native CLI and proxy _(the browser module needs nothing)_
 
 | Platform      | Install                       | Notes                                                    |
 | ------------- | ----------------------------- | -------------------------------------------------------- |
@@ -128,13 +128,13 @@ TAG 04:0A:40:72:8C:58:85
 REMOVED 04:0A:40:72:8C:58:85
 ```
 
-| Option                | Effect                                            |
-| --------------------- | ------------------------------------------------- |
-| `--once`              | Wait for one tag, print it and exit               |
-| `--json`              | One JSON object per line (NDJSON), see below      |
-| `--fake`, `--demo`    | Software reader, constant or cycling tags         |
-| `--no-flash`, `--no-beep` | Turn off the LED flash or the beep            |
-| `--no-icons`          | Don't draw tag identicons                         |
+| Option                    | Effect                                            |
+| ------------------------- | ------------------------------------------------- |
+| `--once`                  | Wait for one tag, print it and exit               |
+| `--json`                  | One JSON object per line (NDJSON), see below      |
+| `--fake`, `--demo`        | Software reader, constant or cycling tags         |
+| `--no-flash`, `--no-beep` | Turn off the LED flash or the beep                |
+| `--no-icons`              | Don't draw tag identicons                         |
 
 With `--json`, every line is an event with a UTC `time`:
 
@@ -149,6 +149,7 @@ A reader failure ends with an `{"event":"error",…}` line and exit status 1.
 > [!TIP]
 > `uid=$(sudo ./zig-out/bin/tapwire --once 2>/dev/null | cut -d' ' -f2)` waits
 > for a tag and stores its UID; `tapwire --json 2>/dev/null | jq` works too.
+>
 > Drop stderr (or send it to a file) when piping: the status lines would
 > otherwise mix with the piped output on your terminal.
 
@@ -175,9 +176,9 @@ proxy or reader goes away.
   and separate toggles for the LED flash and the beep. Settings and the
   Auto-read choice are remembered in the browser (`localStorage`).
 
-> [!NOTE]
-> Browsers only let the page reach the proxy from a secure context, so serve
-> it from `localhost` or over HTTPS.
+> [!Important]
+> Browsers only let the page reach the proxy from a secure context, 
+> so serve it from `localhost` or over HTTPS.
 
 ### JavaScript API
 
@@ -205,10 +206,10 @@ Other methods: `firmwareVersion()`, `readerVersion()`, `transceive(data)`,
 ### Zig API
 
 ```zig
-const core = @import("protocol.zig");
-const native = @import("libusb.zig");
+const core = @import("core.zig");
+const libusb = @import("libusb.zig");
 
-var usb = try native.NativeUsb.open();
+var usb = try libusb.Native.open();
 defer usb.close();
 
 var dev = core.Device.init(usb.usb());
@@ -306,10 +307,10 @@ configuration, `GetFirmwareVersion`, `InListPassiveTarget`, `InDataExchange`,
 through fields such as `uid`, `has_target`, `packet_size` and `next_status`:
 
 ```zig
-const Fake = @import("fake.zig").Fake;
+const fake = @import("fake.zig");
 
-var fake = Fake{ .uid = .{ 4, 0x93, 0x1a, 0x12, 0x24 }, .uid_len = 5 };
-var dev = core.Device.init(fake.usb());
+var fake_reader = fake.Reader{ .uid = .{ 4, 0x93, 0x1a, 0x12, 0x24 }, .uid_len = 5 };
+var dev = core.Device.init(fake_reader.usb());
 try dev.setup();
 const target = try core.parseTarget(try dev.poll(&out));
 ```
@@ -321,16 +322,16 @@ card reader.
 
 | Path                                                | Contents                                                      |
 | --------------------------------------------------- | ------------------------------------------------------------- |
-| `src/protocol.zig`                                  | Protocol core: CCID, APDUs, PN532, `Device` and `OpEngine`    |
-| `src/libusb_abi.zig`                                | Minimal libusb-0.1 ABI declarations, no C headers needed      |
+| `src/abi.zig`                                       | Minimal libusb-0.1 ABI declarations, no C headers needed      |
+| `src/core.zig`                                      | Protocol core: CCID, APDUs, PN532, `Device` and `OpEngine`    |
+| `src/fake.zig`                                      | Software ACR122U for tests                                    |
+| `src/identicon.zig`                                 | Terminal identicons, matching `web/identicon.js`              |
 | `src/libusb.zig`                                    | Native bulk USB transport                                     |
 | `src/main.zig`                                      | CLI: reports tags as they come and go, optionally as JSON     |
 | `src/proxy.zig`                                     | Loopback HTTP bridge, one CCID exchange per POST              |
 | `src/wasm.zig`                                      | WebAssembly exports                                           |
-| `src/fake.zig`                                      | Software ACR122U for tests                                    |
-| `src/identicon.zig`                                 | Terminal identicons, matching `web/identicon.js`              |
-| `web/tapwire.js`                                    | Browser library: WASM driver and proxy transport              |
 | `web/index.html`                                    | Demo page, with `style.css`, `app.js` and `identicon.js`      |
+| `web/tapwire.js`                                    | Browser library: WASM driver and proxy transport              |
 | `web/test/`                                         | JS tests: `proxy.test.js` (mocked HTTP), `e2e.test.js` (real proxy), `fake-reader.js` |
 
 `Device` is the synchronous driver used natively; `OpEngine` is the
