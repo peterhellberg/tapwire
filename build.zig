@@ -2,9 +2,12 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    const optimize = b.standardOptimizeOption(.{
-        .preferred_optimize_mode = .safe,
-    });
+
+    const optimize = b.option(
+        std.lang.Optimize,
+        "optimize",
+        "Optimization mode (debug, safe, fast, small)",
+    ) orelse .safe;
 
     // Native CLI (libusb-0.1).
     const native_mod = b.createModule(.{
