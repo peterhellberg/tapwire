@@ -2,7 +2,8 @@
 //! the same `Usb` pipe used by the real libusb backend. No hardware needed.
 
 const std = @import("std");
-const core = @import("protocol.zig");
+
+const core = @import("core.zig");
 const term = @import("term.zig");
 
 /// A tag the demo cycle can place on the fake reader.
@@ -64,7 +65,7 @@ pub const Demo = struct {
     }
 };
 
-pub const Fake = struct {
+pub const Reader = struct {
     uid: [7]u8 = .{ 0x04, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6 },
     uid_len: u8 = 7,
     has_target: bool = true,
@@ -92,11 +93,11 @@ pub const Fake = struct {
     pending_len: usize = 0,
     pending_off: usize = 0,
 
-    pub fn usb(self: *Fake) core.Usb {
+    pub fn usb(self: *Reader) core.Usb {
         return .{ .ctx = self, .writeFn = writeFn, .readFn = readFn };
     }
 
-    fn reply(self: *Fake, payload: []const u8) void {
+    fn reply(self: *Reader, payload: []const u8) void {
         const frame = core.buildCcid(&self.pending, 0x80, payload, self.seq) catch unreachable;
 
         self.pending_len = frame.len;
@@ -105,11 +106,11 @@ pub const Fake = struct {
         self.pending[8] = 0x81;
     }
 
-    fn status(self: *Fake, sw1: u8, sw2: u8) void {
+    fn status(self: *Reader, sw1: u8, sw2: u8) void {
         self.reply(&.{ sw1, sw2 });
     }
 
-    fn replyMute(self: *Fake) void {
+    fn replyMute(self: *Reader) void {
         const frame = core.buildCcid(&self.pending, 0x80, &.{}, self.seq) catch unreachable;
 
         self.pending_len = frame.len;
@@ -117,7 +118,7 @@ pub const Fake = struct {
         self.pending[8] = 0xfe; // ICC_MUTE
     }
 
-    fn replyData(self: *Fake, data: []const u8) void {
+    fn replyData(self: *Reader, data: []const u8) void {
         var buf: [core.max_frame]u8 = undefined;
 
         @memcpy(buf[0..data.len], data);
@@ -128,7 +129,7 @@ pub const Fake = struct {
         self.reply(buf[0 .. data.len + 2]);
     }
 
-    fn pn532Reply(self: *Fake, cmd: u8, params: []const u8) void {
+    fn pn532Reply(self: *Reader, cmd: u8, params: []const u8) void {
         var buf: [core.max_frame]u8 = undefined;
 
         buf[0] = 0xd5;
@@ -142,7 +143,7 @@ pub const Fake = struct {
         self.reply(buf[0 .. 4 + params.len]);
     }
 
-    fn setDemoTag(self: *Fake, tag: ?DemoTag) void {
+    fn setDemoTag(self: *Reader, tag: ?DemoTag) void {
         const t = tag orelse {
             self.has_target = false;
 
@@ -155,7 +156,7 @@ pub const Fake = struct {
         @memcpy(self.uid[0..t.uid.len], t.uid);
     }
 
-    fn handlePn532(self: *Fake, cmd: u8, params: []const u8) void {
+    fn handlePn532(self: *Reader, cmd: u8, params: []const u8) void {
         switch (cmd) {
             0x14 => self.pn532Reply(cmd, &.{0x01}), // SAMConfiguration
             0x02 => self.pn532Reply(cmd, &self.firmware),
@@ -204,7 +205,7 @@ pub const Fake = struct {
         }
     }
 
-    fn handleApdu(self: *Fake, apdu: []const u8) void {
+    fn handleApdu(self: *Reader, apdu: []const u8) void {
         if (apdu.len < 5 or apdu[0] != 0xff) {
             self.status(0x6e, 0x00);
 
@@ -255,7 +256,7 @@ pub const Fake = struct {
 
     /// Print the tag a poll reports, but only when it differs from the last
     /// one printed, so the log reads as a timeline next to FLASH/BEEP.
-    fn logTagChange(self: *Fake) void {
+    fn logTagChange(self: *Reader) void {
         const len: u8 = if (self.has_target) self.uid_len else 0;
         const uid = self.uid[0..len];
 
@@ -288,7 +289,7 @@ pub const Fake = struct {
     }
 
     /// The fake has no LED or buzzer, so say what the real reader would do.
-    fn logFeedback(self: *Fake, led: core.Led) void {
+    fn logFeedback(self: *Reader, led: core.Led) void {
         const green_blink = led.state & 0xa0 == 0xa0; // blink mask + initial on
         const red_blink = led.state & 0x50 == 0x50;
 
@@ -330,7 +331,7 @@ pub const Fake = struct {
     }
 
     fn writeFn(ctx: *anyopaque, bytes: []const u8, _: u32) anyerror!usize {
-        const self: *Fake = @ptrCast(@alignCast(ctx));
+        const self: *Reader = @ptrCast(@alignCast(ctx));
 
         if (bytes.len < 10) return error.Protocol;
 
@@ -355,7 +356,7 @@ pub const Fake = struct {
     }
 
     fn readFn(ctx: *anyopaque, buf: []u8, _: u32) anyerror!usize {
-        const self: *Fake = @ptrCast(@alignCast(ctx));
+        const self: *Reader = @ptrCast(@alignCast(ctx));
 
         if (self.pending_off >= self.pending_len) return error.Timeout;
 
@@ -384,7 +385,7 @@ fn readFrame(usb: core.Usb, buf: []u8) ![]const u8 {
     return buf[0..n];
 }
 
-fn runOp(fake: *Fake, engine: *core.OpEngine, op: core.Op, data: []const u8, result: []u8) ![]const u8 {
+fn runOp(fake: *Reader, engine: *core.OpEngine, op: core.Op, data: []const u8, result: []u8) ![]const u8 {
     var tx: [core.max_frame]u8 = undefined;
     var scratch: [core.max_frame]u8 = undefined;
     var frame_len = try engine.begin(op, data, &tx);
@@ -415,7 +416,7 @@ fn runOp(fake: *Fake, engine: *core.OpEngine, op: core.Op, data: []const u8, res
 }
 
 test "fake reader: setup, firmware and target UID" {
-    var fake = Fake{};
+    var fake = Reader{};
     var dev = core.Device.init(fake.usb());
 
     try dev.setup();
@@ -433,7 +434,7 @@ test "fake reader: setup, firmware and target UID" {
 }
 
 test "fake reader: no target reports NoTarget" {
-    var fake = Fake{ .has_target = false };
+    var fake = Reader{ .has_target = false };
     var dev = core.Device.init(fake.usb());
 
     try dev.setup();
@@ -446,7 +447,7 @@ test "fake reader: no target reports NoTarget" {
 }
 
 test "fake reader: 61xx GET RESPONSE chain" {
-    var fake = Fake{};
+    var fake = Reader{};
     var dev = core.Device.init(fake.usb());
 
     try dev.setup();
@@ -457,7 +458,7 @@ test "fake reader: 61xx GET RESPONSE chain" {
 }
 
 test "fake reader: transceive and LED control" {
-    var fake = Fake{};
+    var fake = Reader{};
     var dev = core.Device.init(fake.usb());
 
     try dev.setup();
@@ -473,7 +474,7 @@ test "fake reader: transceive and LED control" {
 }
 
 test "fake reader: injected error status" {
-    var fake = Fake{ .next_status = 0x6382 };
+    var fake = Reader{ .next_status = 0x6382 };
     var dev = core.Device.init(fake.usb());
     var out: [core.max_frame]u8 = undefined;
 
@@ -483,7 +484,7 @@ test "fake reader: injected error status" {
 }
 
 test "fake reader: short USB packets are reassembled" {
-    var fake = Fake{ .packet_size = 7 };
+    var fake = Reader{ .packet_size = 7 };
     var dev = core.Device.init(fake.usb());
 
     try dev.setup();
@@ -494,7 +495,7 @@ test "fake reader: short USB packets are reassembled" {
 }
 
 test "fake reader: drives the WASM op engine too" {
-    var fake = Fake{};
+    var fake = Reader{};
     var engine = core.OpEngine{};
     var out: [core.max_frame]u8 = undefined;
 
@@ -522,7 +523,7 @@ test "demo cycle: empty, tags, removal and a direct swap, then repeat" {
 }
 
 test "fake reader: demo tag changes what a poll returns" {
-    var fake = Fake{};
+    var fake = Reader{};
     var dev = core.Device.init(fake.usb());
     var out: [core.max_frame]u8 = undefined;
 

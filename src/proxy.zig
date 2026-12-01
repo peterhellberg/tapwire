@@ -14,10 +14,11 @@
 //! the software reader without hardware.
 
 const std = @import("std");
-const core = @import("protocol.zig");
-const native = @import("libusb.zig");
-const Fake = @import("fake.zig").Fake;
+
+const core = @import("core.zig");
+const fake = @import("fake.zig");
 const term = @import("term.zig");
+const libusb = @import("libusb.zig");
 
 const http = std.http;
 const net = std.Io.net;
@@ -276,8 +277,9 @@ pub fn main(init: std.process.Init) !void {
     term.init(io, init.environ_map);
 
     var port: u16 = default_port;
-    var fake = false;
-    var demo = false;
+
+    var isFake = false;
+    var isDemo = false;
 
     var args = try init.minimal.args.iterateAllocator(alloc);
     defer args.deinit();
@@ -286,11 +288,11 @@ pub fn main(init: std.process.Init) !void {
 
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--fake")) {
-            fake = true;
+            isFake = true;
         } else if (std.mem.eql(u8, arg, "--demo")) {
             // Only the software reader can run the demo, so imply it.
-            fake = true;
-            demo = true;
+            isFake = true;
+            isDemo = true;
         } else if (std.mem.eql(u8, arg, "--port")) {
             const value = args.next() orelse {
                 usage();
@@ -316,17 +318,17 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    var real: native.NativeUsb = .{};
+    var real: libusb.Native = .{};
     // Must live at function scope: a defer inside the else-branch below
     // would close the device as soon as the branch ends, leaving a null
     // handle so every USB write fails with error.Io.
     defer real.close();
 
-    var fake_reader: Fake = .{};
+    var fake_reader: fake.Reader = .{};
     var usb: core.Usb = undefined;
 
-    if (fake) {
-        if (demo) fake_reader.demo = .init(io);
+    if (isFake) {
+        if (isDemo) fake_reader.demo = .init(io);
 
         fake_reader.log_feedback = true;
         usb = fake_reader.usb();
@@ -334,11 +336,11 @@ pub fn main(init: std.process.Init) !void {
         term.print(
             .muted,
             "tapwire-proxy: using software reader (no hardware){s}",
-            .{if (demo) ", demo cycle" else ""},
+            .{if (isDemo) ", demo cycle" else ""},
         );
     } else {
-        real = native.NativeUsb.open() catch |e| {
-            native.reportOpenError("tapwire-proxy: ", e);
+        real = libusb.Native.open() catch |e| {
+            libusb.reportOpenError("tapwire-proxy: ", e);
 
             return;
         };
@@ -547,7 +549,7 @@ test "exchangeCcid reassembles a split CCID reply" {
         }
     };
 
-    var fake = FakeUsb{};
+    var fakeUSB = FakeUsb{};
 
     var buf: [core.max_frame]u8 = undefined;
 
@@ -556,7 +558,7 @@ test "exchangeCcid reassembles a split CCID reply" {
     };
 
     const reply = try core.exchangeCcid(
-        fake.usb(),
+        fakeUSB.usb(),
         &cmd,
         &buf,
         100,
@@ -564,7 +566,7 @@ test "exchangeCcid reassembles a split CCID reply" {
 
     try std.testing.expectEqual(
         @as(usize, 1),
-        fake.writes,
+        fakeUSB.writes,
     );
 
     try std.testing.expectEqualSlices(

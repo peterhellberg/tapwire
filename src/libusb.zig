@@ -2,22 +2,23 @@
 //! Links against `libusb` (libusb-0.1); no C headers needed at build time.
 
 const std = @import("std");
-const core = @import("protocol.zig");
-const term = @import("term.zig");
-const libusb = @import("libusb_abi.zig");
 
-pub const NativeUsb = struct {
-    handle: ?*libusb.usb_dev_handle = null,
+const abi = @import("abi.zig");
+const core = @import("core.zig");
+const term = @import("term.zig");
+
+pub const Native = struct {
+    handle: ?*abi.usb_dev_handle = null,
     ep_in: i32 = 0,
     ep_out: i32 = 0,
     max_packet: usize = 64,
 
-    pub fn open() core.Error!NativeUsb {
-        libusb.init();
+    pub fn open() core.Error!Native {
+        abi.init();
 
-        var self = NativeUsb{};
+        var self = Native{};
         var found = false;
-        var bus = libusb.busses();
+        var bus = abi.busses();
 
         while (bus) |b| {
             var dev = b.devices;
@@ -40,13 +41,13 @@ pub const NativeUsb = struct {
         return if (found) error.AccessDenied else error.NoDevice;
     }
 
-    fn tryOpen(self: *NativeUsb, dev: *libusb.usb_device) bool {
-        const handle = libusb.open(dev) orelse return false;
+    fn tryOpen(self: *Native, dev: *abi.usb_device) bool {
+        const handle = abi.open(dev) orelse return false;
 
         self.handle = handle;
 
-        if (!libusb.claim(handle)) {
-            libusb.close(handle);
+        if (!abi.claim(handle)) {
+            abi.close(handle);
 
             self.handle = null;
 
@@ -62,7 +63,7 @@ pub const NativeUsb = struct {
         return true;
     }
 
-    fn findEndpoints(self: *NativeUsb, dev: *libusb.usb_device) bool {
+    fn findEndpoints(self: *Native, dev: *abi.usb_device) bool {
         const cfg = dev.config orelse return false;
         const iface = if (cfg.interface) |i| i[0] else return false;
         const alt = if (iface.altsetting) |a| a[0] else return false;
@@ -89,9 +90,9 @@ pub const NativeUsb = struct {
     }
 
     fn writeFn(ctx: *anyopaque, bytes: []const u8, timeout_ms: u32) anyerror!usize {
-        const self: *NativeUsb = @ptrCast(@alignCast(ctx));
+        const self: *Native = @ptrCast(@alignCast(ctx));
         const handle = self.handle orelse return error.Io;
-        const n = libusb.write(handle, self.ep_out, bytes, timeout_ms);
+        const n = abi.write(handle, self.ep_out, bytes, timeout_ms);
 
         if (n < 0) return error.Io;
 
@@ -102,31 +103,31 @@ pub const NativeUsb = struct {
         // Terminate a full packet with a ZLP. libusb-0.1 (including the
         // libusb-compat layer used on macOS) does not add one itself.
         if (written != 0 and written % self.max_packet == 0) {
-            if (libusb.write(handle, self.ep_out, &.{}, timeout_ms) < 0) return error.Io;
+            if (abi.write(handle, self.ep_out, &.{}, timeout_ms) < 0) return error.Io;
         }
 
         return written;
     }
 
     fn readFn(ctx: *anyopaque, buf: []u8, timeout_ms: u32) anyerror!usize {
-        const self: *NativeUsb = @ptrCast(@alignCast(ctx));
+        const self: *Native = @ptrCast(@alignCast(ctx));
         const handle = self.handle orelse return error.Io;
         // Read one USB packet at a time; callers loop until the CCID frame is complete.
-        const n = libusb.read(handle, self.ep_in, buf[0..@min(buf.len, self.max_packet)], timeout_ms);
+        const n = abi.read(handle, self.ep_in, buf[0..@min(buf.len, self.max_packet)], timeout_ms);
 
         if (n < 0) return if (n == -110) error.Timeout else error.Io;
 
         return @intCast(n);
     }
 
-    pub fn usb(self: *NativeUsb) core.Usb {
+    pub fn usb(self: *Native) core.Usb {
         return .{ .ctx = self, .writeFn = writeFn, .readFn = readFn };
     }
 
-    pub fn close(self: *NativeUsb) void {
+    pub fn close(self: *Native) void {
         if (self.handle) |h| {
-            libusb.release(h);
-            libusb.close(h);
+            abi.release(h);
+            abi.close(h);
 
             self.handle = null;
         }

@@ -9,7 +9,7 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
-const core = @import("protocol.zig");
+const core = @import("core.zig");
 
 const allocator = if (builtin.cpu.arch == .wasm32) std.heap.wasm_allocator else std.heap.page_allocator;
 

@@ -17,10 +17,11 @@
 //! `time` is UTC in RFC 3339 with milliseconds. Status messages go to stderr.
 
 const std = @import("std");
-const core = @import("protocol.zig");
-const native = @import("libusb.zig");
+
+const core = @import("core.zig");
 const fake = @import("fake.zig");
 const identicon = @import("identicon.zig");
+const libusb = @import("libusb.zig");
 const term = @import("term.zig");
 
 const poll_interval_ms = 300;
@@ -273,10 +274,10 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    var real: native.NativeUsb = .{};
+    var real: libusb.Native = .{};
     defer real.close();
 
-    var fake_reader: fake.Fake = .{};
+    var fake_reader: fake.Reader = .{};
     var usb: core.Usb = undefined;
 
     if (opts.fake) {
@@ -287,8 +288,8 @@ pub fn main(init: std.process.Init) !void {
         fake_reader.log_tags = false; // the TAG/REMOVED events already show them
         usb = fake_reader.usb();
     } else {
-        real = native.NativeUsb.open() catch |e| {
-            native.reportOpenError("tapwire: ", e);
+        real = libusb.Native.open() catch |e| {
+            libusb.reportOpenError("tapwire: ", e);
             std.process.exit(1);
         };
         usb = real.usb();
