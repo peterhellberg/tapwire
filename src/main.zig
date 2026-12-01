@@ -216,6 +216,10 @@ pub fn main(init: std.process.Init) !void {
     };
     const reader_name = if (opts.fake) "software ACR122U" else "ACR122U";
 
+    // The reader may come up with its red LED on; start dark so the only
+    // light is the green flash on a new tag. Cosmetic, so best effort.
+    dev.ledsOff() catch {};
+
     std.debug.print("tapwire: {s}, PN532 firmware", .{reader_name});
     for (fw) |b| std.debug.print(" {x:0>2}", .{b});
     std.debug.print("\n", .{});
