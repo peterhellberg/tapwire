@@ -2,19 +2,30 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>ACR122 WebUSB demo</title>
+  <title>ACR122 NFC reader</title>
   <style>
     body { font: 14px system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; }
     button { padding: .5rem 1rem; margin-right: .5rem; }
     pre { background: #f4f4f4; padding: 1rem; white-space: pre-wrap; }
+    small { color: #555; }
   </style>
 </head>
 <body>
   <h1>ACR122 NFC reader</h1>
-  <p>Requires Chrome/Edge on <code>localhost</code> or HTTPS.</p>
-  <button id="connect">Connect reader</button>
+  <p>
+    Connect through the native proxy: <code>zig build run-proxy</code> (add
+    <code>-- --fake</code> for a software reader). Works in Chrome, Firefox and
+    Safari, on <code>localhost</code> or HTTPS.
+  </p>
+  <button id="connect">Connect via proxy</button>
   <button id="poll" disabled>Poll for tag</button>
-  <pre id="log">Build the wasm module first: zig build</pre>
+  <button id="webusb">WebUSB (legacy)</button>
+  <pre id="log"></pre>
+  <small>
+    Chrome blocks this CCID reader as a "protected class" device and Firefox
+    has no WebUSB, so the proxy is the recommended path. The WASM module is
+    unchanged; only the USB transport differs.
+  </small>
   <script type="module">
     import { Acr122, loadWasm } from "./tapwire.js";
 
@@ -22,20 +33,25 @@
     const pollBtn = document.querySelector("#poll");
     let reader;
 
-    const log = (msg) => { logEl.textContent += `\n${msg}`; };
+    const log = (msg) => { logEl.textContent += `${msg}\n`; };
     const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join(" ");
 
-    document.querySelector("#connect").onclick = async () => {
+    async function connect(kind) {
       try {
         const wasm = await loadWasm("../zig-out/bin/tapwire.wasm");
-        reader = await Acr122.connect(wasm);
+        reader = kind === "proxy"
+          ? await Acr122.connectProxy(wasm)
+          : await Acr122.connect(wasm);
         await reader.setup();
-        log(`connected; PN532 firmware: ${hex(await reader.firmwareVersion())}`);
+        log(`${kind} connected; PN532 firmware: ${hex(await reader.firmwareVersion())}`);
         pollBtn.disabled = false;
       } catch (err) {
-        log(`connect failed: ${err}`);
+        log(`${kind} connect failed: ${err}`);
       }
-    };
+    }
+
+    document.querySelector("#connect").onclick = () => connect("proxy");
+    document.querySelector("#webusb").onclick = () => connect("WebUSB");
 
     pollBtn.onclick = async () => {
       try {
