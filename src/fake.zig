@@ -18,6 +18,7 @@ pub const Fake = struct {
     powered_on: bool = false,
     released: bool = false,
     next_status: ?u16 = null, // one-shot APDU status injection
+    mute_once: bool = false, // one-shot ICC_MUTE at the CCID layer
 
     seq: u8 = 0,
     pending: [core.max_frame]u8 = undefined,
@@ -38,6 +39,13 @@ pub const Fake = struct {
 
     fn status(self: *Fake, sw1: u8, sw2: u8) void {
         self.reply(&.{ sw1, sw2 });
+    }
+
+    fn replyMute(self: *Fake) void {
+        const frame = core.buildCcid(&self.pending, 0x80, &.{}, self.seq) catch unreachable;
+        self.pending_len = frame.len;
+        self.pending_off = 0;
+        self.pending[8] = 0xfe; // ICC_MUTE
     }
 
     fn replyData(self: *Fake, data: []const u8) void {

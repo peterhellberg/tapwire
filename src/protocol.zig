@@ -187,9 +187,25 @@ pub const Device = struct {
         return self.rx[0..n];
     }
 
-    fn exchange(self: *Device, frame: []const u8, timeout_ms: u32) !CcidResponse {
+    fn exchangeOnce(self: *Device, frame: []const u8, timeout_ms: u32) !CcidResponse {
         _ = try self.usb.write(frame, timeout_ms);
         return parseCcid(try self.readFrame(timeout_ms));
+    }
+
+    fn exchange(self: *Device, frame: []const u8, timeout_ms: u32) !CcidResponse {
+        // The reader intermittently answers ICC_MUTE to a valid command.
+        // libnfc retries the exchange too; the command was not executed.
+        var retries: u8 = 0;
+        while (true) {
+            const result = self.exchangeOnce(frame, timeout_ms);
+            if (result) |reply| return reply else |e| {
+                if (e == error.Timeout and retries < 2) {
+                    retries += 1;
+                    continue;
+                }
+                return e;
+            }
+        }
     }
 
     /// Send an APDU and follow any 61xx GET RESPONSE chain. Returns data only.
