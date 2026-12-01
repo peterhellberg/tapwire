@@ -31,6 +31,7 @@ pub const Fake = struct {
 
     fn reply(self: *Fake, payload: []const u8) void {
         const frame = core.buildCcid(&self.pending, 0x80, payload, self.seq) catch unreachable;
+
         self.pending_len = frame.len;
         self.pending_off = 0;
         // Real ACR122 firmware reports bError=0x81 on otherwise valid replies.
@@ -43,6 +44,7 @@ pub const Fake = struct {
 
     fn replyMute(self: *Fake) void {
         const frame = core.buildCcid(&self.pending, 0x80, &.{}, self.seq) catch unreachable;
+
         self.pending_len = frame.len;
         self.pending_off = 0;
         self.pending[8] = 0xfe; // ICC_MUTE
@@ -58,6 +60,7 @@ pub const Fake = struct {
 
     fn pn532Reply(self: *Fake, cmd: u8, params: []const u8) void {
         var buf: [core.max_frame]u8 = undefined;
+
         buf[0] = 0xd5;
         buf[1] = cmd +% 1;
         @memcpy(buf[2 .. 2 + params.len], params);
@@ -76,6 +79,7 @@ pub const Fake = struct {
                     return;
                 }
                 var buf: [32]u8 = undefined;
+
                 buf[0] = 1; // NbTg
                 buf[1] = 1; // Tg
                 buf[2] = 0x04; // SENS_RES
@@ -109,6 +113,7 @@ pub const Fake = struct {
             self.status(0x6e, 0x00);
             return;
         }
+
         if (self.next_status) |sw| {
             self.next_status = null;
             self.status(@truncate(sw >> 8), @truncate(sw));
@@ -154,6 +159,7 @@ pub const Fake = struct {
             0x6f => self.handleApdu(bytes[10 .. 10 + len]), // PC_to_RDR_XfrBlock
             else => return error.Protocol,
         }
+
         return bytes.len;
     }
 
@@ -175,6 +181,7 @@ fn readFrame(usb: core.Usb, buf: []u8) ![]const u8 {
     const total = 10 + @as(usize, buf[1]) + (@as(usize, buf[2]) << 8) +
         (@as(usize, buf[3]) << 16) + (@as(usize, buf[4]) << 24);
     while (n < total) n += try usb.read(buf[n..total], 1000);
+
     return buf[0..n];
 }
 
@@ -182,8 +189,10 @@ fn runOp(fake: *Fake, engine: *core.OpEngine, op: core.Op, data: []const u8, res
     var tx: [core.max_frame]u8 = undefined;
     var scratch: [core.max_frame]u8 = undefined;
     var frame_len = try engine.begin(op, data, &tx);
+
     while (true) {
         const usb = fake.usb();
+
         _ = try usb.write(tx[0..frame_len], 1000);
         var rx: [core.max_frame]u8 = undefined;
         const frame = try readFrame(usb, &rx);

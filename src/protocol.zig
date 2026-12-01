@@ -21,6 +21,7 @@ pub const Error = error{
     BadArgument,
     Unsupported,
     NoDevice,
+    AccessDenied,
 };
 
 pub const VID_ACS: u16 = 0x072f;
@@ -73,13 +74,68 @@ pub const CcidResponse = struct {
 
 pub fn parseCcid(frame: []const u8) Error!CcidResponse {
     if (frame.len < 10) return error.Protocol;
+
     if (frame[0] != msg_data and frame[0] != msg_slot_status) return error.Protocol;
     const len = readU32le(frame[1..5]);
     if (len > frame.len - 10) return error.Protocol;
+
     if (frame[8] == 0xfe) return error.Timeout; // ICC_MUTE
     // Some ACR122 firmware reports bError=0x81 on otherwise valid replies;
     // the APDU status word is the authoritative result.
     return .{ .payload = frame[10 .. 10 + len], .status = frame[7], .err = frame[8] };
+}
+
+/// A CCID command accepted by both the native device and the HTTP proxy.
+pub fn validCcidCommand(frame: []const u8) bool {
+    if (frame.len < 10) return false;
+
+    if (frame[0] != msg_xfr and frame[0] != msg_power_on) return false;
+
+    return @as(usize, readU32le(frame[1..5])) == frame.len - 10;
+}
+
+/// Reassemble one CCID reply from a packet-oriented USB pipe.
+pub fn readCcidFrame(usb: Usb, buf: []u8, timeout_ms: u32) Error![]const u8 {
+    var n: usize = 0;
+    while (n < 10) {
+        const got = usb.read(buf[n..], timeout_ms) catch |e| return usbError(e);
+
+        if (got == 0) return error.Io;
+        n += got;
+    }
+    const total: usize = 10 + @as(usize, readU32le(buf[1..5]));
+    if (total > buf.len) return error.Protocol;
+
+    while (n < total) {
+        const got = usb.read(buf[n..total], timeout_ms) catch |e| return usbError(e);
+
+        if (got == 0) return error.Io;
+        n += got;
+    }
+
+    return buf[0..n];
+}
+
+fn usbError(e: anyerror) Error {
+    return if (e == error.Timeout) error.Timeout else error.Io;
+}
+
+/// Write a CCID frame and read its reply, retrying transient ICC_MUTE replies.
+/// Shared by the native `Device` and the browser-facing HTTP proxy.
+pub fn exchangeCcid(usb: Usb, frame: []const u8, buf: []u8, timeout_ms: u32) Error![]const u8 {
+    var retries: u8 = 0;
+    while (true) {
+        _ = usb.write(frame, timeout_ms) catch return error.Io;
+        const result = readCcidFrame(usb, buf, timeout_ms);
+        if (result) |reply| return reply else |e| {
+            if (e == error.Timeout and retries < 2) {
+                retries += 1;
+                continue;
+            }
+
+            return e;
+        }
+    }
 }
 
 pub fn buildApdu(buf: []u8, cla: u8, ins: u8, p1: u8, p2: u8, data: []const u8, le: ?u8) Error![]const u8 {
@@ -110,7 +166,9 @@ pub fn buildPn532Apdu(buf: []u8, cmd: u8, params: []const u8) Error![]const u8 {
 /// `payload` is an APDU response with the status word already removed.
 pub fn unwrapPn532(payload: []const u8, cmd: u8) Error![]const u8 {
     if (payload.len < 2) return error.Protocol;
+
     if (payload[0] != 0xd5 or payload[1] != cmd +% 1) return error.Protocol;
+
     return payload[2..];
 }
 
@@ -122,9 +180,11 @@ pub const Target = struct {
 
 pub fn parseTarget(resp: []const u8) Error!Target {
     // InListPassiveTarget returns: NbTg, Tg, SENS_RES[2], SEL_RES, UIDlen, UID...
+
     if (resp.len < 6 or resp[0] == 0) return error.NoTarget;
     const uid_len = resp[5];
     if (resp.len < 6 + uid_len) return error.Protocol;
+
     return .{
         .sens_res = .{ resp[2], resp[3] },
         .sel_res = resp[4],
@@ -149,6 +209,7 @@ pub const Usb = struct {
     pub fn write(self: Usb, bytes: []const u8, timeout_ms: u32) !usize {
         return self.writeFn(self.ctx, bytes, timeout_ms);
     }
+
     pub fn read(self: Usb, buf: []u8, timeout_ms: u32) !usize {
         return self.readFn(self.ctx, buf, timeout_ms);
     }
@@ -170,42 +231,10 @@ pub const Device = struct {
         return self.seq;
     }
 
-    fn readFrame(self: *Device, timeout_ms: u32) ![]const u8 {
-        var n: usize = 0;
-        while (n < 10) {
-            const got = try self.usb.read(self.rx[n..], timeout_ms);
-            if (got == 0) return error.Io;
-            n += got;
-        }
-        const total: usize = 10 + @as(usize, readU32le(self.rx[1..5]));
-        if (total > self.rx.len) return error.Protocol;
-        while (n < total) {
-            const got = try self.usb.read(self.rx[n..total], timeout_ms);
-            if (got == 0) return error.Io;
-            n += got;
-        }
-        return self.rx[0..n];
-    }
-
-    fn exchangeOnce(self: *Device, frame: []const u8, timeout_ms: u32) !CcidResponse {
-        _ = try self.usb.write(frame, timeout_ms);
-        return parseCcid(try self.readFrame(timeout_ms));
-    }
-
     fn exchange(self: *Device, frame: []const u8, timeout_ms: u32) !CcidResponse {
-        // The reader intermittently answers ICC_MUTE to a valid command.
-        // libnfc retries the exchange too; the command was not executed.
-        var retries: u8 = 0;
-        while (true) {
-            const result = self.exchangeOnce(frame, timeout_ms);
-            if (result) |reply| return reply else |e| {
-                if (e == error.Timeout and retries < 2) {
-                    retries += 1;
-                    continue;
-                }
-                return e;
-            }
-        }
+        // The reader intermittently answers ICC_MUTE to a valid command;
+        // exchangeCcid retries the whole write/read pair before giving up.
+        return parseCcid(try exchangeCcid(self.usb, frame, &self.rx, timeout_ms));
     }
 
     /// Send an APDU and follow any 61xx GET RESPONSE chain. Returns data only.
@@ -214,14 +243,17 @@ pub const Device = struct {
         while (true) {
             const ccid_frame = try buildCcid(&self.tx, msg_xfr, current, self.nextSeq());
             const p = (try self.exchange(ccid_frame, timeout_ms)).payload;
+
             if (p.len < 2) return error.Protocol;
             const sw1 = p[p.len - 2];
             const sw2 = p[p.len - 1];
+
             if (sw1 == 0x61) {
                 // The 61xx frame carries no useful data; GET RESPONSE does.
                 current = &.{ 0xff, 0xc0, 0x00, 0x00, sw2 };
                 continue;
             }
+
             self.sw = (@as(u16, sw1) << 8) | sw2;
             if (sw1 != 0x90 or sw2 != 0x00) return error.Status;
             const data = p[0 .. p.len - 2];
@@ -235,15 +267,18 @@ pub const Device = struct {
         var apdu_buf: [261]u8 = undefined;
         const a = try buildPn532Apdu(&apdu_buf, cmd, params);
         const resp = try self.apdu(a, out, timeout_ms);
+
         return unwrapPn532(resp, cmd);
     }
 
     /// CCID power-on, PICC operating parameters, PN532 SAM configuration.
     pub fn setup(self: *Device) !void {
         const on = try buildPowerOn(&self.tx, 0);
+
         _ = try self.exchange(on, 1000);
 
         var scratch: [max_frame]u8 = undefined;
+
         _ = try self.apdu(&.{ 0xff, 0x00, 0x51, 0x00, 0x00 }, &scratch, 1000);
         _ = try self.pn532(0x14, &.{ 0x01, 0x00 }, &scratch, 1000);
     }
@@ -271,6 +306,7 @@ pub const Device = struct {
 
     pub fn release(self: *Device) !void {
         var out: [16]u8 = undefined;
+
         _ = self.pn532(0x46, &.{0}, &out, 1000) catch |e| switch (e) {
             error.Timeout, error.Status => return, // ACR122 firmware may mute on InRelease
             else => return e,
@@ -281,6 +317,7 @@ pub const Device = struct {
         // FF 00 40 00 03 <led> <buzzer> <blink>
         const a = [_]u8{ 0xff, 0x00, 0x40, 0x00, 0x03, led, buzzer, blink };
         var out: [16]u8 = undefined;
+
         _ = try self.apdu(&a, &out, 1000);
     }
 };
@@ -328,6 +365,7 @@ pub const OpEngine = struct {
             error.BadArgument => 7,
             error.Unsupported => 8,
             error.NoDevice => 9,
+            error.AccessDenied => 10,
         };
     }
 
@@ -360,6 +398,7 @@ pub const OpEngine = struct {
                 1 => return buildCcid(buf, msg_xfr, &.{ 0xff, 0x00, 0x51, 0x00, 0x00 }, seq),
                 2 => {
                     const a = try buildPn532Apdu(&apdu_buf, 0x14, &.{ 0x01, 0x00 });
+
                     return buildCcid(buf, msg_xfr, a, seq);
                 },
                 else => return error.Unsupported,
@@ -367,10 +406,12 @@ pub const OpEngine = struct {
             .reader_version => return buildCcid(buf, msg_xfr, &.{ 0xff, 0x00, 0x00, 0x00, 0x00 }, seq),
             .pn532_version => {
                 const a = try buildPn532Apdu(&apdu_buf, 0x02, &.{});
+
                 return buildCcid(buf, msg_xfr, a, seq);
             },
             .poll => {
                 const a = try buildPn532Apdu(&apdu_buf, 0x4a, &.{ 1, 0x00 });
+
                 return buildCcid(buf, msg_xfr, a, seq);
             },
             .transceive => {
@@ -379,15 +420,18 @@ pub const OpEngine = struct {
                 params[0] = 1;
                 @memcpy(params[1 .. 1 + self.params_len], self.params[0..self.params_len]);
                 const a = try buildPn532Apdu(&apdu_buf, 0x40, params[0 .. 1 + self.params_len]);
+
                 return buildCcid(buf, msg_xfr, a, seq);
             },
             .release => {
                 const a = try buildPn532Apdu(&apdu_buf, 0x46, &.{0});
+
                 return buildCcid(buf, msg_xfr, a, seq);
             },
             .set_led => {
                 if (self.params_len < 3) return error.BadArgument;
                 const a = try buildApdu(&apdu_buf, 0xff, 0x40, 0x00, 0x00, self.params[0..3], null);
+
                 return buildCcid(buf, msg_xfr, a, seq);
             },
         }
@@ -395,7 +439,9 @@ pub const OpEngine = struct {
 
     pub fn begin(self: *OpEngine, op: Op, data: []const u8, out: []u8) Error!usize {
         if (data.len > self.params.len) return error.BadArgument;
+
         if (op == .set_led and data.len != 3) return error.BadArgument;
+
         if (op == .transceive and data.len == 0) return error.BadArgument;
         self.op = op;
         self.step = 0;
@@ -406,19 +452,24 @@ pub const OpEngine = struct {
         self.sw = 0x9000;
         self.last_error = error.Protocol;
         const frame = try self.makeStep(out);
+
         return frame.len;
     }
 
+    fn catchError(self: *OpEngine, e: Error) Error {
+        self.last_error = e;
+
+        return e;
+    }
+
     pub fn feed(self: *OpEngine, frame: []const u8, out: []u8) Error!FeedResult {
-        const ccid = parseCcid(frame) catch |e| {
-            self.last_error = e;
-            return e;
-        };
+        const ccid = parseCcid(frame) catch |e| return self.catchError(e);
 
         // CCID power-on answer is a SlotStatus message, not an APDU.
         if (self.op == .init and self.step == 0) {
             self.step = 1;
             const next = try self.makeStep(out);
+
             return .{ .need_io = next.len };
         }
 
@@ -429,16 +480,16 @@ pub const OpEngine = struct {
         }
         const sw1 = p[p.len - 2];
         const sw2 = p[p.len - 1];
+
         self.sw = (@as(u16, sw1) << 8) | sw2;
 
         if (sw1 == 0x61) {
             self.acc_len = 0;
-            const next = buildCcid(out, msg_xfr, &.{ 0xff, 0xc0, 0x00, 0x00, sw2 }, self.nextSeq()) catch |e| {
-                self.last_error = e;
-                return e;
-            };
+            const next = buildCcid(out, msg_xfr, &.{ 0xff, 0xc0, 0x00, 0x00, sw2 }, self.nextSeq()) catch |e| return self.catchError(e);
+
             return .{ .need_io = next.len };
         }
+
         if (sw1 != 0x90 or sw2 != 0x00) {
             self.last_error = error.Status;
             return error.Status;
@@ -449,6 +500,7 @@ pub const OpEngine = struct {
             self.last_error = error.Overflow;
             return error.Overflow;
         }
+
         @memcpy(self.acc[self.acc_len..][0..data.len], data);
         self.acc_len += data.len;
 
@@ -461,11 +513,13 @@ pub const OpEngine = struct {
                 return e;
             };
         }
+
         self.acc_len = 0;
         self.step += 1;
 
         if (self.hasMoreSteps()) {
             const next = try self.makeStep(out);
+
             return .{ .need_io = next.len };
         }
 
@@ -473,12 +527,14 @@ pub const OpEngine = struct {
             self.last_error = error.Overflow;
             return error.Overflow;
         }
+
         @memcpy(self.result[0..step_result.len], step_result);
         self.result_len = step_result.len;
         if (step_result.len > out.len) {
             self.last_error = error.Overflow;
             return error.Overflow;
         }
+
         @memcpy(out[0..step_result.len], step_result);
         return .{ .done = step_result.len };
     }
@@ -495,12 +551,14 @@ const fake = struct {
     fn writeFn(ctx: *anyopaque, bytes: []const u8, _: u32) anyerror!usize {
         const s: *Script = @ptrCast(@alignCast(ctx));
         try s.writes.append(std.testing.allocator, try std.testing.allocator.dupe(u8, bytes));
+
         return bytes.len;
     }
 
     fn readFn(ctx: *anyopaque, buf: []u8, _: u32) anyerror!usize {
         const s: *Script = @ptrCast(@alignCast(ctx));
         const r = s.responses.items[0];
+
         _ = s.responses.orderedRemove(0);
         @memcpy(buf[0..r.len], r);
         return r.len;
@@ -604,10 +662,12 @@ test "OpEngine init runs three CCID steps" {
 
     var rbuf: [64]u8 = undefined;
     const power = ccidReply(&rbuf, &.{});
+
     n = (try e.feed(power, &tx)).need_io;
     try std.testing.expectEqual(@as(usize, 15), n);
 
     const ok = ccidReply(&rbuf, &.{ 0x90, 0x00 });
+
     n = (try e.feed(ok, &tx)).need_io;
     try std.testing.expectEqual(@as(usize, 19), n);
 
