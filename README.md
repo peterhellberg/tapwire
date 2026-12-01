@@ -1,81 +1,156 @@
-# tapwire
+# Tapwire
 
-tapwire is a small, dependency-free Zig driver for the ACS ACR122/U NFC reader (USB CCID,
-PN532 inside). The protocol core is transport-independent, so the same code
-runs natively via libusb-0.1 or as a WebAssembly module driven from the browser.
-Since Chrome treats CCID readers as a "protected class" and disallows WebUSB
-for them (and Firefox has no WebUSB), the browser talks to a small native HTTP
-proxy over loopback instead.
+[![CI](https://github.com/peterhellberg/tapwire/actions/workflows/ci.yml/badge.svg)](https://github.com/peterhellberg/tapwire/actions/workflows/ci.yml)
+[![Zig 0.17.1](https://img.shields.io/badge/zig-0.17.1-f7a41d)](https://ziglang.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-## Layout
+A small, dependency-free Zig driver for the **ACS ACR122U** NFC reader
+(USB CCID with a PN532 inside), that works both natively and in the browser.
 
-- `src/protocol.zig` - protocol core: CCID framing, APDUs (incl. `61xx` GET
-  RESPONSE), PN532 commands, `Device` (sync) and `OpEngine` (split-phase).
-- `src/libusb_abi.zig` - minimal libusb-0.1 ABI declarations (no C headers needed).
-- `src/libusb.zig` - bulk USB transport for native code.
-- `src/main.zig` - CLI demo.
-- `src/proxy.zig` - native HTTP bridge: one CCID exchange per POST on loopback.
-- `src/wasm.zig` - WASM exports used by the browser glue.
-- `src/fake.zig` - software ACR122U for CI: interprets CCID/APDU/PN532
-  commands behind the same `Usb` pipe as the real backend.
-- `web/tapwire.js` - browser glue: WASM protocol engine plus WebUSB and proxy
-  transports; `web/index.html` is the demo page.
-- `web/fake.js`, `web/test.js`, `web/proxy-test.js`, `web/proxy-e2e.js` - JS
-  tests for both transports; the last one runs the real proxy with `--fake`.
+- **One protocol core:** CCID framing, APDUs and PN532 commands, independent
+  of the transport.
+- **Native:** a CLI and a library on top of libusb-0.1.
+- **Browser:** the same core compiled to WebAssembly, talking to the reader
+  through a tiny loopback HTTP proxy.
+- **No hardware needed for tests:** a software ACR122U runs in CI.
 
-## Native
+> [!NOTE]
+> Why a proxy? Chrome treats CCID readers as a "protected class" and refuses
+> WebUSB access to them, and Firefox has no WebUSB at all. `tapwire-proxy`
+> forwards one CCID frame per HTTP request, so the protocol logic stays in
+> WASM and the page works in Chrome, Firefox and Safari.
 
-Requires libusb-0.1 (`libusb-dev` on Debian/Ubuntu). CI runs on both Ubuntu
-24.04 and 26.04; `libusb-dev` (libusb 0.1.12) is still in the 26.04 `main`
-repository.
+## Contents
 
-On macOS, install the compatibility layer with `brew install libusb-compat` —
-Homebrew's `libusb` formula is 1.0 only and does not provide the 0.1 ABI this
-driver uses. Zig finds the Homebrew library path automatically
-(`/opt/homebrew/lib` on Apple Silicon, `/usr/local/lib` on Intel), and the
-libusb-0.1 path-buffer layout uses the platform's `PATH_MAX` (1025 bytes on
-macOS, 4097 on Linux).
+- [Quick start](#quick-start)
+- [Requirements](#requirements)
+- [Usage](#usage)
+  - [Command line](#command-line)
+  - [Browser demo](#browser-demo)
+  - [JavaScript API](#javascript-api)
+  - [Zig API](#zig-api)
+  - [LED and buzzer](#led-and-buzzer)
+- [WebAssembly ABI](#webassembly-abi)
+- [Proxy](#proxy)
+- [Testing](#testing)
+- [Project layout](#project-layout)
+- [Hardware notes](#hardware-notes)
+- [License](#license)
 
-The ACR122U PICC Interface is claimed exclusively by macOS's CCID driver.
-libusb needs root privilege (or the `com.apple.vm.device-access` entitlement)
-to detach it, so run the built binaries as root rather than via `zig build run`:
-
-```sh
-zig build
-sudo ./zig-out/bin/tapwire                  # print version, poll for a tag
-sudo ./zig-out/bin/tapwire-proxy            # bridge it to the browser
-```
-
-Without that privilege the driver reports `AccessDenied` with an explicit
-hint; it no longer misleadingly says the reader was not found.
+## Quick start
 
 ```sh
-zig build                    # tapwire, tapwire-proxy and tapwire.wasm
-zig build run                # open reader, print PN532 version, poll for a tag 5 times
-zig build run-proxy          # bridge the reader to http://127.0.0.1:8765/exchange
-zig build run-proxy -- --fake # same, with the software reader (no hardware)
-zig build test               # protocol tests against the fake, no hardware needed
-node web/test.js             # mocked WebUSB/WASM boundary test
-node web/proxy-test.js       # mocked proxy/WASM boundary test
-node web/proxy-e2e.js        # real proxy + WASM, with the software reader
+zig build                          # CLI, proxy, and web/tapwire.wasm
+sudo ./zig-out/bin/tapwire-proxy   # terminal 1: bridge the reader to the browser
+zig build web                      # terminal 2: serve the demo page
 ```
 
-The fake reader lives in `src/fake.zig` and is exercised by the Zig test suite
-and by `.github/workflows/ci.yml`. It answers power-on, PICC parameters, SAM
-configuration, `GetFirmwareVersion`, `InListPassiveTarget`, `InDataExchange`,
-`InRelease`, LED control and the `61xx` GET RESPONSE chain. Configure `uid`,
-`has_target`, `packet_size`, `next_status`, etc. CI needs only Zig and
-`libusb-dev` - no card reader:
+Open <http://localhost:8764/> (`zig build web` opens it for you) and place a
+tag on the reader. The page connects by itself and reads tags automatically.
 
-```zig
-const Fake = @import("fake.zig").Fake;
-var fake = Fake{ .uid = .{ 4, 0x93, 0x1a, 0x12, 0x24 }, .uid_len = 5 };
-var dev = core.Device.init(fake.usb());
-try dev.setup();
-const target = try core.parseTarget(try dev.poll(&out));
+> [!TIP]
+> `zig build web` uses [live](https://github.com/peterhellberg/live), a
+> static server with live reload. Install it with
+> `go install github.com/peterhellberg/live@latest`. It serves `web/` on
+> `127.0.0.1:8764`, next to the proxy on `8765`, and reloads the page when
+> files in `web/` change. Any other static server works too, as long as the
+> page is opened from `localhost`.
+
+> [!TIP]
+> No reader at hand? Run `zig build run-proxy -- --fake` instead to bridge a
+> software ACR122U that always has a tag in the field.
+
+## Requirements
+
+- [Zig](https://ziglang.org/) 0.17.1
+- libusb-0.1 for the native CLI and proxy (the browser module needs nothing)
+
+| Platform      | Install                       | Notes                                                    |
+| ------------- | ----------------------------- | -------------------------------------------------------- |
+| Debian/Ubuntu | `sudo apt install libusb-dev` | libusb 0.1.12; CI uses Ubuntu 24.04 and 26.04            |
+| macOS         | `brew install libusb-compat`  | Zig finds `/opt/homebrew/lib` or `/usr/local/lib` itself |
+
+> [!NOTE]
+> Homebrew's `libusb` formula is libusb 1.0 only. Tapwire uses the 0.1 ABI,
+> which on macOS comes from `libusb-compat`.
+
+> [!IMPORTANT]
+> **macOS:** the system CCID driver claims the reader's PICC interface, and
+> libusb needs root (or the `com.apple.vm.device-access` entitlement) to
+> detach it. Run the built binaries with `sudo` rather than through
+> `zig build run`. Without it the driver reports `AccessDenied` with a hint.
+
+> [!TIP]
+> **Linux:** for non-root access, add a udev rule for vendor ID `072f`, for
+> example `SUBSYSTEM=="usb", ATTR{idVendor}=="072f", MODE="0666"`. If a
+> kernel driver (`pn533_usb`) owns interface 0, Tapwire detaches it and
+> retries automatically.
+
+## Usage
+
+### Command line
+
+```sh
+zig build                       # tapwire, tapwire-proxy and tapwire.wasm
+zig build run                   # print the PN532 version, poll for a tag 5 times
+zig build run-proxy             # serve the reader on http://127.0.0.1:8765/exchange
+zig build run-proxy -- --fake   # same, with the software reader
+zig build web                   # build, then serve web/ with live reload
 ```
 
-Use it from your own Zig code:
+On macOS, run the binaries in `zig-out/bin/` with `sudo` instead (see above).
+
+### Browser demo
+
+The demo page in `web/` connects to the proxy as soon as it loads, retries
+every two seconds until the proxy answers, and reconnects on its own if the
+proxy or reader goes away.
+
+- **Auto-read** (on by default) polls about every 300 ms and logs only
+  changes: a tag arriving, being swapped, or being removed. It pauses while
+  the tab is hidden.
+- Turn Auto-read off to read on demand with **Read tag**.
+- Each tag gets a generated icon (identicon) derived from its UID, in the tag
+  panel and the activity log, so different cards are easy to tell apart.
+  Colors come from the [Apollo](https://lospec.com/palette-list/apollo)
+  palette: a mirrored silhouette in one ramp, with an accent band from a
+  second ramp.
+- UIDs are shown and copied (**Copy UID**) colon-separated, e.g.
+  `93:1A:12:24`.
+- Each newly detected tag gets a short green LED flash and a beep on the
+  reader.
+- **Settings** holds the proxy URL (for `--port`; changing it reconnects)
+  and a toggle for the flash and beep. Settings and the Auto-read choice are
+  remembered in the browser.
+
+> [!NOTE]
+> Browsers only let the page reach the proxy from a secure context, so serve
+> it from `localhost` or over HTTPS.
+
+### JavaScript API
+
+```js
+import { Tapwire, loadWasm } from "./tapwire.js";
+
+const wasm = await loadWasm("./tapwire.wasm");
+const reader = await Tapwire.connect(wasm); // or Tapwire.connect(wasm, url)
+await reader.setup();
+
+const uid = await reader.poll(); // Uint8Array, or null if no tag
+if (uid) {
+  await reader.release();
+  await reader.signal(); // green flash + beep
+}
+```
+
+Other methods: `firmwareVersion()`, `readerVersion()`, `transceive(data)`,
+`setLed({ state, t1, t2, repeat, buzzer })` and `close()`.
+
+> [!IMPORTANT]
+> The proxy handles one exchange at a time. Await each call before starting
+> the next; the demo's auto-read loop does exactly that.
+
+### Zig API
 
 ```zig
 const core = @import("protocol.zig");
@@ -83,84 +158,151 @@ const native = @import("libusb.zig");
 
 var usb = try native.NativeUsb.open();
 defer usb.close();
+
 var dev = core.Device.init(usb.usb());
 try dev.setup();
 
 var out: [core.max_frame]u8 = undefined;
-const fw = try dev.firmwareVersion(&out);      // e.g. 32 01 06 07
-const resp = try dev.poll(&out);                // InListPassiveTarget
-const tag = try core.parseTarget(resp);        // tag.uid
+const fw = try dev.firmwareVersion(&out); // e.g. 32 01 06 07
+const tag = try core.parseTarget(try dev.poll(&out));
+// tag.uid, tag.sens_res, tag.sel_res
 try dev.release();
 ```
 
-Other methods: `readerVersion`, `transceive`, `setLed`. All take a caller-owned
-output buffer, so no allocator is needed on the native path.
+Other methods: `readerVersion`, `transceive` and `setLed`. All of them write
+into a caller-owned buffer, so the native path needs no allocator.
 
-On Linux, non-root access needs a udev rule for VID `072f` (for example
-`SUBSYSTEM=="usb", ATTR{idVendor}=="072f", MODE="0666"`). Do not run
-`usb_set_configuration` on an already-configured ACR122 - it wedges the bulk
-endpoints; the kernel selects configuration 1 for you. If a kernel driver
-(`pn533_usb` on Linux) owns interface 0, the backend detaches it after a failed
-claim and retries, so repeated runs work without a manual USB reset.
+### LED and buzzer
 
-## Browser (native proxy)
+`setLed` drives the ACR122U's bi-color LED and buzzer with the APDU
+`FF 00 40 <state> 04 <t1> <t2> <repeat> <buzzer>`.
+
+```zig
+// Green flash with a 200 ms beep; the red LED is left as is.
+try dev.setLed(.{ .state = 0xa8, .t1 = 2, .t2 = 1, .repeat = 1, .buzzer = 1 });
+```
+
+| Field    | Meaning                                                |
+| -------- | ------------------------------------------------------ |
+| `state`  | Bitmask, see below                                     |
+| `t1`     | Initial blink duration, in 100 ms units                |
+| `t2`     | Toggle blink duration, in 100 ms units                 |
+| `repeat` | Number of blink repetitions                            |
+| `buzzer` | `0` off, `1` during T1, `2` during T2, `3` during both |
+
+| Bit | `state` meaning   | Bit | `state` meaning           |
+| --: | ----------------- | --: | ------------------------- |
+|   0 | Final red state   |   4 | Initial red blink state   |
+|   1 | Final green state |   5 | Initial green blink state |
+|   2 | Red state mask    |   6 | Red blink mask            |
+|   3 | Green state mask  |   7 | Green blink mask          |
+
+## WebAssembly ABI
+
+The WASM module never touches USB. It hands JS one CCID frame at a time and
+is fed the reply, so nothing blocks and no worker or `SharedArrayBuffer` is
+needed.
+
+| Export                                                  | Purpose                            |
+| ------------------------------------------------------- | ---------------------------------- |
+| `tapwire_alloc(size) -> ptr`, `tapwire_free(ptr, size)` | Buffers in WASM memory             |
+| `tapwire_begin(op, data, len, out, cap) -> i32`         | Start an operation                 |
+| `tapwire_feed(resp, len, out, cap) -> i32`              | Continue it with a CCID reply      |
+| `tapwire_last_error() -> i32`                           | Error code after a `-1` return     |
+| `tapwire_parse_target(resp, len, uid_out, cap) -> i32`  | Extract the UID from a poll result |
+
+`begin` and `feed` return:
+
+- `-1`: error, see `tapwire_last_error()`
+- `<= -2`: send the `-ret - 2` bytes in `out` and feed back the reply
+- `>= 0`: done, the result is that many bytes in `out`
+
+Operations: `init=0`, `readerVersion=1`, `pn532Version=2`, `poll=3`,
+`transceive=4`, `release=5`, `setLed=6`.
+
+## Proxy
+
+`tapwire-proxy` listens on `127.0.0.1:8765` only; nothing is exposed to the
+network.
+
+| Request          | Response                                  |
+| ---------------- | ----------------------------------------- |
+| `POST /exchange` | Body: one CCID command. Reply: CCID reply |
+| `GET /health`    | `tapwire-proxy ok`                        |
+| `OPTIONS /…`     | CORS preflight                            |
+
+Options: `--port <n>` (`0` picks a free port and prints it), `--fake`, and
+`--help`.
+
+> [!CAUTION]
+> Requests carrying an `Origin` header are rejected unless the origin is
+> `localhost`, `127.0.0.1` or `[::1]`. This keeps other websites from
+> reading tags through your browser. Don't loosen it without a reason.
+
+## Testing
 
 ```sh
-zig build                             # emits zig-out/bin/tapwire.wasm and tapwire-proxy
-zig build run-proxy                   # bridge the real reader, or:
-zig build run-proxy -- --fake         # bridge a software reader (no hardware)
-cd web && python3 -m http.server 8000
+zig build test              # protocol tests against the software reader
+node --test web/test/       # JS: mocked proxy, plus real proxy + WASM + software reader
 ```
 
-Open `http://localhost:8000/index.html` in Chrome, Firefox or Safari, click
-**Connect via proxy**, then **Poll for tag**. The page and the proxy both need
-localhost or HTTPS. `tapwire-proxy` listens only on `127.0.0.1` (default port
-`8765`; `--port 0` prints a free port), and accepts browser requests only from
-localhost/127.0.0.1 origins. Nothing is exposed to the LAN.
+The software reader in `src/fake.zig` answers power-on, PICC parameters, SAM
+configuration, `GetFirmwareVersion`, `InListPassiveTarget`, `InDataExchange`,
+`InRelease`, LED control and the `61xx` GET RESPONSE chain. Configure it
+through fields such as `uid`, `has_target`, `packet_size` and `next_status`:
 
-The protocol stays in WASM: the JS transport just POSTs each CCID frame to
-`/exchange` and returns the reply. `GET /health` is a liveness check and
-`OPTIONS` handles CORS preflight. In JS:
+```zig
+const Fake = @import("fake.zig").Fake;
 
-```js
-import { Acr122, loadWasm } from "./tapwire.js";
-const wasm = await loadWasm("../zig-out/bin/tapwire.wasm");
-const reader = await Acr122.connectProxy(wasm); // or connectProxy(wasm, url)
-await reader.setup();
-const uid = await reader.poll();
+var fake = Fake{ .uid = .{ 4, 0x93, 0x1a, 0x12, 0x24 }, .uid_len = 5 };
+var dev = core.Device.init(fake.usb());
+try dev.setup();
+const target = try core.parseTarget(try dev.poll(&out));
 ```
 
-The legacy `Acr122.connect(wasm)` WebUSB path is still available for other
-devices, but Chrome blocks this CCID reader as a protected-class device and
-Firefox has no WebUSB. The proxy therefore replaces only the transport; the
-WASM ABI is unchanged:
+CI (`.github/workflows/ci.yml`) needs only Zig, `libusb-dev` and Node, with no
+card reader.
 
-- `tapwire_alloc(size) -> ptr`, `tapwire_free(ptr, size)`
-- `tapwire_begin(op, data, len, out, cap) -> i32`
-- `tapwire_feed(resp, len, out, cap) -> i32`
-- `tapwire_last_error() -> i32`
-- `tapwire_parse_target(resp, len, uid_out, cap) -> i32`
+## Project layout
 
-Return convention: `-1` is an error, `<=-2` means "perform one USB write of
-`-ret-2` bytes from `out` and feed back the CCID reply", `>=0` is the result
-length in `out`. Ops are `init=0, readerVersion=1, pn532Version=2, poll=3,
-transceive=4, release=5, setLed=6`. This split-phase design avoids blocking
-the WASM thread on async I/O - no SharedArrayBuffer or worker needed.
-`node web/test.js` and `node web/proxy-test.js` exercise both JS/WASM
-transports with mocked devices; `node web/proxy-e2e.js` runs the real proxy
-against the software reader.
+| Path                                                | Contents                                                      |
+| --------------------------------------------------- | ------------------------------------------------------------- |
+| `src/protocol.zig`                                  | Protocol core: CCID, APDUs, PN532, `Device` and `OpEngine`    |
+| `src/libusb_abi.zig`                                | Minimal libusb-0.1 ABI declarations, no C headers needed      |
+| `src/libusb.zig`                                    | Native bulk USB transport                                     |
+| `src/main.zig`                                      | CLI demo                                                      |
+| `src/proxy.zig`                                     | Loopback HTTP bridge, one CCID exchange per POST              |
+| `src/wasm.zig`                                      | WebAssembly exports                                           |
+| `src/fake.zig`                                      | Software ACR122U for tests                                    |
+| `web/tapwire.js`                                    | Browser library: WASM driver and proxy transport              |
+| `web/index.html`                                    | Demo page, with `style.css`, `app.js` and `identicon.js`      |
+| `web/test/`                                         | JS tests: `proxy.test.js` (mocked HTTP), `e2e.test.js` (real proxy), `fake-reader.js` |
 
-## Notes
+`Device` is the synchronous driver used natively; `OpEngine` is the
+split-phase version behind the WASM exports.
 
-- Verified on real ACR122U hardware with a card present: PN532 firmware
-  `32 01 06 07` and UID `931a1224`. The poll reply layout includes both `NbTg`
-  and `Tg` before ATQA/SAK/UID, as in libnfc.
-- The reader-version APDU (`FF 00 00 00 00`) returned `ICC_MUTE` on the test
-  device; `firmwareVersion()` (PN532) works and is used by the demo.
-  `InRelease` also returns `ICC_MUTE` there, so `release()` treats that as
-  benign cleanup.
-- Reader PIDs: `2200`, `2214`, `2234`, `90cc`.
+## Hardware notes
 
-Skipped: card-emulation/target mode, MIFARE Classic key/auth helpers, and
-hardware flow-control edge cases. The USB test host needed a port reset
-between runs; that is a host quirk, not handled in the driver.
+- Verified on a real ACR122U with a card present: PN532 firmware `32 01 06 07`
+  and UID `931a1224`. The poll reply includes both `NbTg` and `Tg` before
+  ATQA/SAK/UID, as in libnfc.
+- Supported product IDs (vendor `072f`): `2200`, `2214`, `2234`, `90cc`.
+- The reader-version APDU (`FF 00 00 00 00`) answered `ICC_MUTE` on the test
+  device, so the demo uses the PN532 `firmwareVersion()` instead.
+- `InRelease` also answers `ICC_MUTE`, so `release()` treats that as success,
+  natively and in WASM.
+- LED control answers `90 <LED state>` rather than `90 00`; both drivers
+  accept any `90 xx`.
+
+> [!WARNING]
+> Never call `usb_set_configuration` on an already-configured ACR122; it
+> wedges the bulk endpoints. The kernel selects configuration 1 for you.
+
+Not implemented: card emulation (target mode), MIFARE Classic key and
+authentication helpers, and hardware flow-control edge cases. The USB test
+host needed a port reset between runs; that is a host quirk the driver does
+not handle.
+
+## License
+
+[MIT](LICENSE)
