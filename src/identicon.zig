@@ -8,6 +8,7 @@
 const std = @import("std");
 
 pub const grid = 5;
+
 const half = (grid + 1) / 2;
 
 /// Apollo's six chromatic ramps, darkest to lightest (see web/identicon.js).
@@ -42,6 +43,7 @@ pub const Model = struct {
 /// 32-bit FNV-1a with a final avalanche, as in web/identicon.js.
 fn fnv1a(bytes: []const u8, seed: u32) u32 {
     var h = seed;
+
     for (bytes) |b| {
         h ^= b;
         h *%= 0x01000193;
@@ -52,6 +54,7 @@ fn fnv1a(bytes: []const u8, seed: u32) u32 {
     h ^= h >> 13;
     h *%= 0xc2b2ae35;
     h ^= h >> 16;
+
     return h;
 }
 
@@ -67,14 +70,17 @@ pub fn model(uid: []const u8) Model {
     // sparse: add a center column, then a center cross.
     var shape: u15 = @truncate(b);
     if (@popCount(shape) < min_body) shape |= 0b100_100_100_100_100;
+
     if (@popCount(shape) < min_body) shape |= 0b000_000_111_000_000;
 
     var cells: [grid * grid]Cell = @splat(.empty);
+
     for (0..grid) |y| {
         for (0..half) |x| {
             // Three bits per row, the center column (x = 2) highest.
             const bit: u4 = @intCast(y * half + (half - 1 - x));
             if (shape & (@as(u15, 1) << bit) == 0) continue;
+
             cells[y * grid + x] = .body;
             cells[y * grid + (grid - 1 - x)] = .body;
         }
@@ -83,12 +89,14 @@ pub fn model(uid: []const u8) Model {
     // Accent band: the filled cells of one row, starting from a hashed row
     // and moving down to the first row that has any.
     var accent_row: u8 = @intCast(c % grid);
+
     for (0..grid) |i| {
         const y = (accent_row + i) % grid;
         const row = cells[y * grid ..][0..grid];
 
         if (std.mem.indexOfNone(Cell, row, &.{.empty}) != null) {
             accent_row = @intCast(y);
+
             break;
         }
     }
@@ -123,9 +131,11 @@ const fade_to: u24 = 0x090a14;
 /// icon for a removed tag (terminals have no transparency).
 fn dimmed(rgb: u24) u24 {
     var out: u24 = 0;
+
     inline for (.{ 16, 8, 0 }) |shift| {
         const a: u24 = (rgb >> shift) & 0xff;
         const b: u24 = (fade_to >> shift) & 0xff;
+
         out |= ((a + b) / 2) << shift;
     }
 
@@ -139,6 +149,7 @@ fn dimmed(rgb: u24) u24 {
 pub fn writeRow(w: *std.Io.Writer, m: Model, line: usize, dim: bool) !void {
     for (0..grid) |x| {
         const top = pixel(m, x, line * 2).?;
+
         try w.writeAll("\x1b[");
         try writeRgb(w, "38", if (dim) dimmed(top) else top);
 
@@ -165,8 +176,10 @@ test "model matches web/identicon.js" {
         .{ .uid = &.{ 0x00, 0x00, 0x00, 0x00 }, .ramp = 3, .accent = 2, .row = 0, .cells = "0020011111010101111100000" },
         .{ .uid = &.{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }, .ramp = 4, .accent = 5, .row = 3, .cells = "0111011011101012020211111" },
     };
+
     for (vectors) |v| {
         const m = model(v.uid);
+
         try std.testing.expectEqual(v.ramp, m.ramp);
         try std.testing.expectEqual(v.accent, m.accent_ramp);
         try std.testing.expectEqual(v.row, m.accent_row);

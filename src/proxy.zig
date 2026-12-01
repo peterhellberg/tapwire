@@ -51,6 +51,7 @@ pub fn allowedOrigin(value: []const u8) bool {
     for (schemes) |scheme| {
         if (std.mem.startsWith(u8, value, scheme)) {
             authority = value[scheme.len..];
+
             break;
         }
     }
@@ -290,20 +291,24 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, arg, "--port")) {
             const value = args.next() orelse {
                 usage();
+
                 return error.BadArgument;
             };
 
             port = std.fmt.parseInt(u16, value, 10) catch {
                 usage();
+
                 return error.BadArgument;
             };
         } else if (std.mem.eql(u8, arg, "--help")) {
             usage();
+
             return;
         } else {
             term.print(.err, "tapwire-proxy: unknown option: {s}", .{arg});
 
             usage();
+
             return error.BadArgument;
         }
     }
@@ -319,6 +324,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (fake) {
         if (demo) fake_reader.demo = .init(io);
+
         fake_reader.log_feedback = true;
         usb = fake_reader.usb();
 
@@ -330,6 +336,7 @@ pub fn main(init: std.process.Init) !void {
     } else {
         real = native.NativeUsb.open() catch |e| {
             native.reportOpenError("tapwire-proxy: ", e);
+
             return;
         };
 

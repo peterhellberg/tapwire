@@ -109,6 +109,7 @@ extern fn usb_bulk_read(dev: *usb_dev_handle, ep: i32, bytes: [*]u8, size: i32, 
 
 pub fn init() void {
     usb_init();
+
     _ = usb_find_busses();
     _ = usb_find_devices();
 }
@@ -154,6 +155,7 @@ test "libusb-0.1 bus/device layout follows the platform PATH_MAX" {
     // libusb-0.1 uses PATH_MAX + 1 for both path buffers. On macOS that is
     // 1025, not Linux's 4097; every field after it shifts accordingly.
     const after_path = std.mem.alignForward(usize, 16 + path_buf_len, @alignOf(?*usb_bus));
+
     try std.testing.expectEqual(after_path, @offsetOf(usb_bus, "devices"));
     try std.testing.expectEqual(after_path, @offsetOf(usb_device, "bus"));
 }

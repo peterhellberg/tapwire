@@ -42,14 +42,18 @@ pub const NativeUsb = struct {
         const handle = libusb.open(dev) orelse return false;
 
         self.handle = handle;
+
         if (!libusb.claim(handle)) {
             libusb.close(handle);
+
             self.handle = null;
+
             return false;
         }
 
         if (!self.findEndpoints(dev)) {
             self.close();
+
             return false;
         }
 
@@ -68,6 +72,7 @@ pub const NativeUsb = struct {
             const e = ep[i];
 
             if ((e.bmAttributes & 0x03) != 2) continue; // bulk only
+
             const addr = e.bEndpointAddress;
             if ((addr & 0x80) != 0) {
                 self.ep_in = addr;
@@ -86,6 +91,7 @@ pub const NativeUsb = struct {
         const n = libusb.write(handle, self.ep_out, bytes, timeout_ms);
 
         if (n < 0) return error.Io;
+
         const written: usize = @intCast(n);
         if (written != bytes.len) return error.Io;
 
@@ -103,6 +109,7 @@ pub const NativeUsb = struct {
         const handle = self.handle orelse return error.Io;
         // Read one USB packet at a time; callers loop until the CCID frame is complete.
         const n = libusb.read(handle, self.ep_in, buf[0..@min(buf.len, self.max_packet)], timeout_ms);
+
         if (n < 0) return if (n == -110) error.Timeout else error.Io;
 
         return @intCast(n);
@@ -116,6 +123,7 @@ pub const NativeUsb = struct {
         if (self.handle) |h| {
             libusb.release(h);
             libusb.close(h);
+
             self.handle = null;
         }
     }

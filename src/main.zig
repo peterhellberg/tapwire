@@ -39,6 +39,7 @@ fn installStopHandler() void {
         .mask = std.posix.sigemptyset(),
         .flags = 0,
     };
+
     std.posix.sigaction(.INT, &act, null);
     std.posix.sigaction(.TERM, &act, null);
 }
@@ -79,6 +80,7 @@ fn usage() void {
 fn writeUid(w: *std.Io.Writer, uid: []const u8) !void {
     for (uid, 0..) |b, i| {
         if (i != 0) try w.writeByte(':');
+
         try w.print("{X:0>2}", .{b});
     }
 }
@@ -90,6 +92,7 @@ fn writeTime(w: *std.Io.Writer, io: std.Io) !void {
     const year_day = secs.getEpochDay().calculateYearDay();
     const month_day = year_day.calculateMonthDay();
     const day = secs.getDaySeconds();
+
     try w.print("{d}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{
         year_day.year,
         month_day.month.numeric(),
@@ -128,6 +131,7 @@ const Events = struct {
 
             return self.w.flush();
         }
+
         const m = identicon.model(uid);
         const other = if (self.other_lines) |n| n.* else 0;
 
@@ -147,16 +151,20 @@ const Events = struct {
         }
 
         try self.w.writeByte('\n');
+
         self.spaced = true;
         self.other_lines_seen = if (self.other_lines) |n| n.* else 0;
+
         try self.w.flush();
     }
 
     fn ready(self: Events, reader: []const u8, firmware: []const u8) !void {
         if (!self.json) return; // text mode reports this on stderr
+
         try self.w.print("{{\"event\":\"ready\",\"reader\":\"{s}\",\"firmware\":\"", .{reader});
 
         for (firmware) |b| try self.w.print("{x:0>2}", .{b});
+
         try self.end();
     }
 
@@ -185,6 +193,7 @@ const Events = struct {
 
     fn failed(self: Events, err: anyerror) !void {
         if (!self.json) return; // text mode reports this on stderr
+
         try self.w.print("{{\"event\":\"error\",\"error\":\"{s}", .{@errorName(err)});
         try self.end();
     }
@@ -218,8 +227,10 @@ fn readTag(dev: *core.Device, uid_buf: *[10]u8) !?Read {
     };
 
     if (target.uid.len > uid_buf.len) return error.Protocol;
+
     @memcpy(uid_buf[0..target.uid.len], target.uid);
     dev.release() catch {};
+
     return .{ .uid = uid_buf[0..target.uid.len], .sak = target.sel_res };
 }
 
@@ -252,6 +263,7 @@ pub fn main(init: std.process.Init) !void {
             opts.beep = false;
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
             usage();
+
             return;
         } else {
             term.print(.err, "tapwire: unknown option: {s}", .{arg});
@@ -268,6 +280,7 @@ pub fn main(init: std.process.Init) !void {
 
     if (opts.fake) {
         if (opts.demo) fake_reader.demo = .init(io);
+
         fake_reader.log_feedback = true; // stand-in for the LEDs and buzzer, on stderr
         fake_reader.log_prefix = "tapwire";
         fake_reader.log_tags = false; // the TAG/REMOVED events already show them
@@ -301,6 +314,7 @@ pub fn main(init: std.process.Init) !void {
     var fw_buf: [core.max_frame]u8 = undefined;
     const fw = blk: {
         dev.setup() catch |e| break :blk e;
+
         break :blk dev.firmwareVersion(&fw_buf);
     } catch |e| {
         term.print(.err, "tapwire: reader setup failed ({s})", .{@errorName(e)});
@@ -331,9 +345,12 @@ pub fn main(init: std.process.Init) !void {
 
     while (true) {
         var uid_buf: [10]u8 = undefined;
+
         if (stopping()) break;
+
         const read = readTag(&dev, &uid_buf) catch |e| {
             if (stopping()) break; // Ctrl+C interrupted the transfer
+
             term.print(.err, "tapwire: reader error ({s})", .{@errorName(e)});
             dev.indicate(.failed, false, false) catch {};
             try events.failed(e);
@@ -353,17 +370,22 @@ pub fn main(init: std.process.Init) !void {
                 dev.indicate(.present, opts.flash, opts.beep) catch |e| {
                     term.print(.err, "tapwire: LED/buzzer failed ({s})", .{@errorName(e)});
                 };
+
                 if (opts.once) {
                     // Let the flash and beep finish before going dark.
                     io.sleep(.fromMilliseconds(poll_interval_ms), .awake) catch {};
+
                     break;
                 }
 
                 @memcpy(present_buf[0..u.len], u);
+
                 present = present_buf[0..u.len];
             } else {
                 try events.removed(present.?);
+
                 present = null;
+
                 dev.indicate(.ready, false, false) catch {};
             }
         }
@@ -376,5 +398,6 @@ pub fn main(init: std.process.Init) !void {
     // finish, so any output would land after it. That includes the fake
     // reader's narration of the LEDs going off.
     if (stopping()) fake_reader.log_feedback = false;
+
     dev.ledsOff() catch {};
 }

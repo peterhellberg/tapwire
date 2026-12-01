@@ -54,21 +54,29 @@ fn writeU32le(b: []u8, v: u32) void {
 
 pub fn buildCcid(buf: []u8, msg_type: u8, payload: []const u8, seq: u8) Error![]const u8 {
     if (buf.len < 10 + payload.len) return error.Overflow;
+
     buf[0] = msg_type;
+
     writeU32le(buf[1..5], @intCast(payload.len));
+
     buf[5] = 0; // slot
     buf[6] = seq;
     buf[7] = 0; // BWI
     buf[8] = 0; // RFU
     buf[9] = 0; // RFU
+
     @memcpy(buf[10 .. 10 + payload.len], payload);
+
     return buf[0 .. 10 + payload.len];
 }
 
 pub fn buildPowerOn(buf: []u8, seq: u8) Error![]const u8 {
     if (buf.len < 10) return error.Overflow;
+
     const frame = try buildCcid(buf, msg_power_on, &.{}, seq);
+
     buf[7] = 0x01; // bPowerSelect: 5 V
+
     return frame;
 }
 
@@ -82,10 +90,12 @@ pub fn parseCcid(frame: []const u8) Error!CcidResponse {
     if (frame.len < 10) return error.Protocol;
 
     if (frame[0] != msg_data and frame[0] != msg_slot_status) return error.Protocol;
+
     const len = readU32le(frame[1..5]);
     if (len > frame.len - 10) return error.Protocol;
 
     if (frame[8] == 0xfe) return error.Timeout; // ICC_MUTE
+
     // Some ACR122 firmware reports bError=0x81 on otherwise valid replies;
     // the APDU status word is the authoritative result.
     return .{ .payload = frame[10 .. 10 + len], .status = frame[7], .err = frame[8] };
@@ -107,8 +117,10 @@ pub fn readCcidFrame(usb: Usb, buf: []u8, timeout_ms: u32) Error![]const u8 {
         const got = usb.read(buf[n..], timeout_ms) catch |e| return usbError(e);
 
         if (got == 0) return error.Io;
+
         n += got;
     }
+
     const total: usize = 10 + @as(usize, readU32le(buf[1..5]));
     if (total > buf.len) return error.Protocol;
 
@@ -116,6 +128,7 @@ pub fn readCcidFrame(usb: Usb, buf: []u8, timeout_ms: u32) Error![]const u8 {
         const got = usb.read(buf[n..total], timeout_ms) catch |e| return usbError(e);
 
         if (got == 0) return error.Io;
+
         n += got;
     }
 
@@ -130,12 +143,15 @@ fn usbError(e: anyerror) Error {
 /// Shared by the native `Device` and the browser-facing HTTP proxy.
 pub fn exchangeCcid(usb: Usb, frame: []const u8, buf: []u8, timeout_ms: u32) Error![]const u8 {
     var retries: u8 = 0;
+
     while (true) {
         _ = usb.write(frame, timeout_ms) catch return error.Io;
+
         const result = readCcidFrame(usb, buf, timeout_ms);
         if (result) |reply| return reply else |e| {
             if (e == error.Timeout and retries < 2) {
                 retries += 1;
+
                 continue;
             }
 
@@ -146,18 +162,22 @@ pub fn exchangeCcid(usb: Usb, frame: []const u8, buf: []u8, timeout_ms: u32) Err
 
 pub fn buildApdu(buf: []u8, cla: u8, ins: u8, p1: u8, p2: u8, data: []const u8, le: ?u8) Error![]const u8 {
     if (data.len > 255 or buf.len < 5 + data.len) return error.Overflow;
+
     buf[0] = cla;
     buf[1] = ins;
     buf[2] = p1;
     buf[3] = p2;
     buf[4] = if (data.len != 0) @intCast(data.len) else (le orelse 0);
+
     @memcpy(buf[5 .. 5 + data.len], data);
+
     return buf[0 .. 5 + data.len];
 }
 
 /// FF 00 00 00 Lc D4 <cmd> <params> -- the ACR122 "direct PN532" pseudo-APDU.
 pub fn buildPn532Apdu(buf: []u8, cmd: u8, params: []const u8) Error![]const u8 {
     if (params.len + 2 > 255 or buf.len < 7 + params.len) return error.Overflow;
+
     buf[0] = 0xff;
     buf[1] = 0x00;
     buf[2] = 0x00;
@@ -165,7 +185,9 @@ pub fn buildPn532Apdu(buf: []u8, cmd: u8, params: []const u8) Error![]const u8 {
     buf[4] = @intCast(params.len + 2);
     buf[5] = 0xd4; // host -> PN532
     buf[6] = cmd;
+
     @memcpy(buf[7 .. 7 + params.len], params);
+
     return buf[0 .. 7 + params.len];
 }
 
@@ -188,6 +210,7 @@ pub fn parseTarget(resp: []const u8) Error!Target {
     // InListPassiveTarget returns: NbTg, Tg, SENS_RES[2], SEL_RES, UIDlen, UID...
 
     if (resp.len < 6 or resp[0] == 0) return error.NoTarget;
+
     const uid_len = resp[5];
     if (resp.len < 6 + uid_len) return error.Protocol;
 
@@ -261,6 +284,7 @@ pub const Device = struct {
 
     fn nextSeq(self: *Device) u8 {
         self.seq +%= 1;
+
         return self.seq;
     }
 
@@ -273,25 +297,32 @@ pub const Device = struct {
     /// Send an APDU and follow any 61xx GET RESPONSE chain. Returns data only.
     pub fn apdu(self: *Device, bytes: []const u8, out: []u8, timeout_ms: u32) ![]u8 {
         var current = bytes;
+
         while (true) {
             const ccid_frame = try buildCcid(&self.tx, msg_xfr, current, self.nextSeq());
             const p = (try self.exchange(ccid_frame, timeout_ms)).payload;
 
             if (p.len < 2) return error.Protocol;
+
             const sw1 = p[p.len - 2];
             const sw2 = p[p.len - 1];
 
             if (sw1 == 0x61) {
                 // The 61xx frame carries no useful data; GET RESPONSE does.
                 current = &.{ 0xff, 0xc0, 0x00, 0x00, sw2 };
+
                 continue;
             }
 
             self.sw = (@as(u16, sw1) << 8) | sw2;
+
             if (sw1 != 0x90 or sw2 != 0x00) return error.Status;
+
             const data = p[0 .. p.len - 2];
             if (data.len > out.len) return error.Overflow;
+
             @memcpy(out[0..data.len], data);
+
             return out[0..data.len];
         }
     }
@@ -339,8 +370,11 @@ pub const Device = struct {
     pub fn transceive(self: *Device, data: []const u8, out: []u8) ![]const u8 {
         var params: [256]u8 = undefined;
         if (data.len + 1 > params.len) return error.Overflow;
+
         params[0] = 1;
+
         @memcpy(params[1 .. 1 + data.len], data);
+
         return self.pn532(0x40, params[0 .. 1 + data.len], out, 1000);
     }
 
@@ -377,6 +411,7 @@ pub const Device = struct {
         // state bits: 0 final red, 1 final green, 2 red mask, 3 green mask,
         // 4 initial red blink, 5 initial green blink, 6/7 red/green blink mask.
         const both_masks = 0x0c;
+
         try self.setLed(switch (indicator) {
             .off => .{ .state = both_masks, .t1 = 0, .t2 = 0, .repeat = 0, .buzzer = 0 },
             .ready => .{ .state = both_masks | 0x01, .t1 = 0, .t2 = 0, .repeat = 0, .buzzer = 0 },
@@ -395,6 +430,7 @@ pub const Device = struct {
     /// green flash and/or a 200 ms beep. The red LED is never touched.
     pub fn signal(self: *Device, flash: bool, beep: bool) !void {
         if (!flash and !beep) return;
+
         try self.setLed(.{
             .state = if (flash) 0xa8 else 0x00, // 0x00 changes no LED, only times the buzzer
             .t1 = 2,
@@ -467,6 +503,7 @@ pub const OpEngine = struct {
 
     fn nextSeq(self: *OpEngine) u8 {
         self.seq +%= 1;
+
         return self.seq;
     }
 
@@ -488,6 +525,7 @@ pub const OpEngine = struct {
     fn makeStep(self: *OpEngine, buf: []u8) Error![]const u8 {
         var apdu_buf: [261]u8 = undefined;
         const seq = self.nextSeq();
+
         switch (self.op) {
             .init => switch (self.step) {
                 0 => return buildPowerOn(buf, seq),
@@ -514,8 +552,11 @@ pub const OpEngine = struct {
             .transceive => {
                 var params: [256]u8 = undefined;
                 if (self.params_len + 1 > params.len) return error.Overflow;
+
                 params[0] = 1;
+
                 @memcpy(params[1 .. 1 + self.params_len], self.params[0..self.params_len]);
+
                 const a = try buildPn532Apdu(&apdu_buf, 0x40, params[0 .. 1 + self.params_len]);
 
                 return buildCcid(buf, msg_xfr, a, seq);
@@ -540,14 +581,18 @@ pub const OpEngine = struct {
         if (op == .set_led and data.len != Led.len) return error.BadArgument;
 
         if (op == .transceive and data.len == 0) return error.BadArgument;
+
         self.op = op;
         self.step = 0;
         self.params_len = data.len;
+
         @memcpy(self.params[0..data.len], data);
+
         self.acc_len = 0;
         self.result_len = 0;
         self.sw = 0x9000;
         self.last_error = error.Protocol;
+
         const frame = try self.makeStep(out);
 
         return frame.len;
@@ -573,6 +618,7 @@ pub const OpEngine = struct {
         // CCID power-on answer is a SlotStatus message, not an APDU.
         if (self.op == .init and self.step == 0) {
             self.step = 1;
+
             const next = try self.makeStep(out);
 
             return .{ .need_io = next.len };
@@ -581,8 +627,10 @@ pub const OpEngine = struct {
         const p = ccid.payload;
         if (p.len < 2) {
             self.last_error = error.Protocol;
+
             return error.Protocol;
         }
+
         const sw1 = p[p.len - 2];
         const sw2 = p[p.len - 1];
 
@@ -590,6 +638,7 @@ pub const OpEngine = struct {
 
         if (sw1 == 0x61) {
             self.acc_len = 0;
+
             const next = buildCcid(out, msg_xfr, &.{ 0xff, 0xc0, 0x00, 0x00, sw2 }, self.nextSeq()) catch |e| return self.catchError(e);
 
             return .{ .need_io = next.len };
@@ -600,24 +649,29 @@ pub const OpEngine = struct {
         const optional_step = self.op == .init and self.step == 2;
         if (!optional_step and (sw1 != 0x90 or (sw2 != 0x00 and self.op != .set_led))) {
             self.last_error = error.Status;
+
             return error.Status;
         }
 
         const data = p[0 .. p.len - 2];
         if (self.acc_len + data.len > self.acc.len) {
             self.last_error = error.Overflow;
+
             return error.Overflow;
         }
 
         @memcpy(self.acc[self.acc_len..][0..data.len], data);
+
         self.acc_len += data.len;
 
         var step_result: []const u8 = self.acc[0..self.acc_len];
+
         if (self.op == .init and (self.step == 1 or self.step == 2)) {
             step_result = &.{}; // PICC parameters / buzzer off: no data of interest
         } else if (self.expectedCmd()) |cmd| {
             step_result = unwrapPn532(step_result, cmd) catch |e| {
                 self.last_error = e;
+
                 return e;
             };
         }
@@ -633,17 +687,22 @@ pub const OpEngine = struct {
 
         if (step_result.len > self.result.len) {
             self.last_error = error.Overflow;
+
             return error.Overflow;
         }
 
         @memcpy(self.result[0..step_result.len], step_result);
+
         self.result_len = step_result.len;
+
         if (step_result.len > out.len) {
             self.last_error = error.Overflow;
+
             return error.Overflow;
         }
 
         @memcpy(out[0..step_result.len], step_result);
+
         return .{ .done = step_result.len };
     }
 };
@@ -658,6 +717,7 @@ const fake = struct {
 
     fn writeFn(ctx: *anyopaque, bytes: []const u8, _: u32) anyerror!usize {
         const s: *Script = @ptrCast(@alignCast(ctx));
+
         try s.writes.append(std.testing.allocator, try std.testing.allocator.dupe(u8, bytes));
 
         return bytes.len;
@@ -668,7 +728,9 @@ const fake = struct {
         const r = s.responses.items[0];
 
         _ = s.responses.orderedRemove(0);
+
         @memcpy(buf[0..r.len], r);
+
         return r.len;
     }
 
@@ -680,6 +742,7 @@ const fake = struct {
 /// Build a CCID DataBlock carrying `payload`.
 fn ccidReply(buf: []u8, payload: []const u8) []const u8 {
     const frame = buildCcid(buf, msg_data, payload, 0) catch unreachable;
+
     return frame;
 }
 
@@ -687,12 +750,14 @@ test "CCID XfrBlock framing is little-endian" {
     var buf: [64]u8 = undefined;
     const apdu = [_]u8{ 0xff, 0x00, 0x00, 0x00, 0x00 };
     const frame = try buildCcid(&buf, msg_xfr, &apdu, 7);
+
     try std.testing.expectEqualSlices(u8, &.{ 0x6f, 5, 0, 0, 0, 0, 7, 0, 0, 0, 0xff, 0, 0, 0, 0 }, frame);
 }
 
 test "PN532 APDU wraps D4 command" {
     var buf: [64]u8 = undefined;
     const a = try buildPn532Apdu(&buf, 0x4a, &.{ 1, 0 });
+
     try std.testing.expectEqualSlices(u8, &.{ 0xff, 0, 0, 0, 4, 0xd4, 0x4a, 1, 0 }, a);
 }
 
@@ -703,16 +768,20 @@ test "Device unwraps PN532 response and status word" {
     };
     defer {
         for (script.writes.items) |w| std.testing.allocator.free(w);
+
         script.writes.deinit(std.testing.allocator);
         script.responses.deinit(std.testing.allocator);
     }
+
     var rbuf: [64]u8 = undefined;
     const reply = ccidReply(&rbuf, &.{ 0xd5, 0x03, 0x00, 0x00, 0xff, 0x01, 0x90, 0x00 });
+
     try script.responses.append(std.testing.allocator, reply);
 
     var dev = Device.init(fake.usb(&script));
     var out: [32]u8 = undefined;
     const fw = try dev.firmwareVersion(&out);
+
     try std.testing.expectEqualSlices(u8, &.{ 0x00, 0x00, 0xff, 0x01 }, fw);
 }
 
@@ -720,19 +789,23 @@ test "Device follows 61xx GET RESPONSE chain" {
     var script = fake.Script{ .writes = .empty, .responses = .empty };
     defer {
         for (script.writes.items) |w| std.testing.allocator.free(w);
+
         script.writes.deinit(std.testing.allocator);
         script.responses.deinit(std.testing.allocator);
     }
+
     var r1: [64]u8 = undefined;
     var r2: [64]u8 = undefined;
     const first = ccidReply(&r1, &.{ 0x61, 0x02 });
     const second = ccidReply(&r2, &.{ 0xd5, 0x03, 0x01, 0x02, 0x90, 0x00 });
+
     try script.responses.append(std.testing.allocator, first);
     try script.responses.append(std.testing.allocator, second);
 
     var dev = Device.init(fake.usb(&script));
     var out: [32]u8 = undefined;
     const fw = try dev.firmwareVersion(&out);
+
     try std.testing.expectEqualSlices(u8, &.{ 0x01, 0x02 }, fw);
     try std.testing.expectEqualSlices(u8, &.{ 0xff, 0xc0, 0x00, 0x00, 0x02 }, script.writes.items[1][10..15]);
 }
@@ -740,6 +813,7 @@ test "Device follows 61xx GET RESPONSE chain" {
 test "parseTarget extracts UID" {
     const resp = [_]u8{ 1, 1, 0x04, 0x00, 0x08, 4, 0xde, 0xad, 0xbe, 0xef };
     const t = try parseTarget(&resp);
+
     try std.testing.expectEqualSlices(u8, &.{ 0xde, 0xad, 0xbe, 0xef }, t.uid);
     try std.testing.expectEqual(@as(u8, 0x08), t.sel_res);
 }
@@ -750,12 +824,14 @@ test "OpEngine drives a single PN532 operation" {
     var out: [max_frame]u8 = undefined;
 
     const n = try e.begin(.pn532_version, &.{}, &tx);
+
     try std.testing.expectEqual(@as(usize, 17), n);
     try std.testing.expectEqualSlices(u8, &.{ 0xff, 0, 0, 0, 2, 0xd4, 0x02 }, tx[10..17]);
 
     var rbuf: [64]u8 = undefined;
     const reply = ccidReply(&rbuf, &.{ 0xd5, 0x03, 0x32, 0x01, 0x07, 0xff, 0x90, 0x00 });
     const res = try e.feed(reply, &out);
+
     try std.testing.expect(res == .done);
     try std.testing.expectEqualSlices(u8, &.{ 0x32, 0x01, 0x07, 0xff }, out[0..res.done]);
 }
@@ -768,10 +844,12 @@ test "OpEngine set_led builds the ACR122U LED APDU" {
     try std.testing.expectError(error.BadArgument, e.begin(.set_led, &.{ 1, 2, 3 }, &tx));
 
     const n = try e.begin(.set_led, &.{ 0xa8, 2, 1, 1, 1 }, &tx);
+
     try std.testing.expectEqualSlices(u8, &.{ 0xff, 0x00, 0x40, 0xa8, 0x04, 2, 1, 1, 1 }, tx[10..n]);
 
     var rbuf: [64]u8 = undefined;
     const res = try e.feed(ccidReply(&rbuf, &.{ 0x90, 0x02 }), &out);
+
     try std.testing.expectEqual(@as(usize, 0), res.done);
 }
 
@@ -789,6 +867,7 @@ test "OpEngine release tolerates a muted reply" {
     mute = rbuf[0..mute.len];
 
     const res = try e.feed(mute, &out);
+
     try std.testing.expectEqual(@as(usize, 0), res.done);
 }
 
@@ -798,17 +877,20 @@ test "OpEngine init runs four CCID steps" {
     var out: [max_frame]u8 = undefined;
 
     var n = try e.begin(.init, &.{}, &tx);
+
     try std.testing.expectEqual(@as(usize, 10), n);
 
     var rbuf: [64]u8 = undefined;
     const power = ccidReply(&rbuf, &.{});
 
     n = (try e.feed(power, &tx)).need_io;
+
     try std.testing.expectEqual(@as(usize, 15), n);
 
     const ok = ccidReply(&rbuf, &.{ 0x90, 0x00 });
 
     n = (try e.feed(ok, &tx)).need_io;
+
     try std.testing.expectEqual(@as(usize, 15), n);
     try std.testing.expectEqualSlices(u8, &buzzer_off_apdu, tx[10..15]);
 
@@ -816,10 +898,12 @@ test "OpEngine init runs four CCID steps" {
     const unsupported = ccidReply(&rbuf, &.{ 0x6a, 0x81 });
 
     n = (try e.feed(unsupported, &tx)).need_io;
+
     try std.testing.expectEqual(@as(usize, 19), n);
 
     const sam = ccidReply(&rbuf, &.{ 0xd5, 0x15, 0x01, 0x90, 0x00 });
     const res = try e.feed(sam, &out);
+
     try std.testing.expect(res == .done);
     try std.testing.expectEqualSlices(u8, &.{0x01}, out[0..res.done]);
 }
