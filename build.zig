@@ -15,10 +15,12 @@ pub fn build(b: *std.Build) void {
         .name = "tapwire",
         .root_module = native_mod,
     });
+
     native_mod.linkSystemLibrary("usb", .{});
     b.installArtifact(native_exe);
 
     const run = b.addRunArtifact(native_exe);
+
     run.addPassthruArgs(); // zig build run -- <args>
     b.step("run", "Open the reader and poll for a tag").dependOn(&run.step);
 
@@ -33,10 +35,12 @@ pub fn build(b: *std.Build) void {
         .name = "tapwire-proxy",
         .root_module = proxy_mod,
     });
+
     proxy_mod.linkSystemLibrary("usb", .{});
     b.installArtifact(proxy_exe);
 
     const run_proxy = b.addRunArtifact(proxy_exe);
+
     run_proxy.addPassthruArgs(); // zig build proxy -- --fake
     b.step("proxy", "Serve the reader over loopback HTTP for the browser").dependOn(&run_proxy.step);
 
@@ -48,15 +52,17 @@ pub fn build(b: *std.Build) void {
     });
     const tests = b.addTest(.{ .root_module = test_mod });
     const run_tests = b.addRunArtifact(tests);
+
     b.step("test", "Run protocol tests").dependOn(&run_tests.step);
 
-    // Browser module: no libc, no imports, exported ABI for WebUSB glue.
+    // Browser module: no libc, no imports, exported ABI for the JS glue.
     const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
     const wasm_mod = b.createModule(.{
         .root_source_file = b.path("src/wasm.zig"),
         .target = wasm_target,
         .optimize = .ReleaseSmall,
     });
+
     wasm_mod.export_symbol_names = &.{
         "tapwire_alloc",
         "tapwire_free",
@@ -65,16 +71,20 @@ pub fn build(b: *std.Build) void {
         "tapwire_last_error",
         "tapwire_parse_target",
     };
+
     const wasm_exe = b.addExecutable(.{
         .name = "tapwire",
         .root_module = wasm_mod,
     });
+
     wasm_exe.entry = .disabled;
+
     b.installArtifact(wasm_exe);
 
     // Also place the module next to the web client so it loads as
     // "./tapwire.wasm" without reaching outside web/.
     const web_wasm = b.addUpdateSourceFiles();
+
     web_wasm.addCopyFileToSource(wasm_exe.getEmittedBin(), "web/tapwire.wasm");
     b.getInstallStep().dependOn(&web_wasm.step);
 
@@ -83,6 +93,7 @@ pub fn build(b: *std.Build) void {
     // to the proxy's 8765, and loopback-only matches the proxy's origin check.
     // Extra flags pass through and win: zig build web -- -open=false
     const live = b.addSystemCommand(&.{ "live", "-addr", "127.0.0.1:8764", "-root" });
+
     live.addDirectoryArg(b.path("web"));
     live.addPassthruArgs();
     live.step.dependOn(b.getInstallStep()); // web/tapwire.wasm must exist
