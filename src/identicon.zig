@@ -46,6 +46,7 @@ fn fnv1a(bytes: []const u8, seed: u32) u32 {
         h ^= b;
         h *%= 0x01000193;
     }
+
     h ^= h >> 16;
     h *%= 0x85ebca6b;
     h ^= h >> 13;
@@ -85,11 +86,13 @@ pub fn model(uid: []const u8) Model {
     for (0..grid) |i| {
         const y = (accent_row + i) % grid;
         const row = cells[y * grid ..][0..grid];
+
         if (std.mem.indexOfNone(Cell, row, &.{.empty}) != null) {
             accent_row = @intCast(y);
             break;
         }
     }
+
     for (cells[@as(usize, accent_row) * grid ..][0..grid]) |*cell| {
         if (cell.* == .body) cell.* = .accent;
     }
@@ -105,6 +108,7 @@ pub const lines = (grid + 1) / 2;
 /// Color of grid pixel (x, y), or null below the grid.
 fn pixel(m: Model, x: usize, y: usize) ?u24 {
     if (y >= grid) return null;
+
     return m.color(m.cells[y * grid + x]);
 }
 
@@ -124,6 +128,7 @@ fn dimmed(rgb: u24) u24 {
         const b: u24 = (fade_to >> shift) & 0xff;
         out |= ((a + b) / 2) << shift;
     }
+
     return out;
 }
 
@@ -136,14 +141,17 @@ pub fn writeRow(w: *std.Io.Writer, m: Model, line: usize, dim: bool) !void {
         const top = pixel(m, x, line * 2).?;
         try w.writeAll("\x1b[");
         try writeRgb(w, "38", if (dim) dimmed(top) else top);
+
         if (pixel(m, x, line * 2 + 1)) |bottom| {
             try w.writeByte(';');
             try writeRgb(w, "48", if (dim) dimmed(bottom) else bottom);
         } else {
             try w.writeAll(";49");
         }
+
         try w.writeAll("m\u{2580}");
     }
+
     try w.writeAll("\x1b[0m");
 }
 
@@ -162,6 +170,7 @@ test "model matches web/identicon.js" {
         try std.testing.expectEqual(v.ramp, m.ramp);
         try std.testing.expectEqual(v.accent, m.accent_ramp);
         try std.testing.expectEqual(v.row, m.accent_row);
+
         for (v.cells, m.cells) |want, got| {
             try std.testing.expectEqual(want - '0', @backingInt(got));
         }

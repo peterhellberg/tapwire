@@ -56,6 +56,7 @@ pub fn allowedOrigin(value: []const u8) bool {
     }
 
     const rest = authority orelse return false;
+
     if (rest.len == 0) return false;
 
     const hosts = [_][]const u8{
@@ -312,6 +313,7 @@ pub fn main(init: std.process.Init) !void {
     // would close the device as soon as the branch ends, leaving a null
     // handle so every USB write fails with error.Io.
     defer real.close();
+
     var fake_reader: Fake = .{};
     var usb: core.Usb = undefined;
 
@@ -467,6 +469,7 @@ test "validCcidCommand checks the header length" {
     );
 
     var bad = frame;
+
     bad[1] = 6;
 
     try std.testing.expect(

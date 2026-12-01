@@ -125,20 +125,27 @@ const Events = struct {
             try self.w.print("{s} ", .{label});
             try writeUid(self.w, uid);
             try self.w.writeByte('\n');
+
             return self.w.flush();
         }
         const m = identicon.model(uid);
         const other = if (self.other_lines) |n| n.* else 0;
+
         if (!self.spaced or other != self.other_lines_seen) try self.w.writeByte('\n');
+
         for (0..identicon.lines) |i| {
             try identicon.writeRow(self.w, m, i, dim);
+
             if (i == identicon.lines / 2) { // beside the tile's middle
                 try self.w.print("  {s}{s} ", .{ if (dim) "\x1b[2m" else "", label });
                 try writeUid(self.w, uid);
+
                 if (dim) try self.w.writeAll("\x1b[0m");
             }
+
             try self.w.writeByte('\n');
         }
+
         try self.w.writeByte('\n');
         self.spaced = true;
         self.other_lines_seen = if (self.other_lines) |n| n.* else 0;
@@ -148,6 +155,7 @@ const Events = struct {
     fn ready(self: Events, reader: []const u8, firmware: []const u8) !void {
         if (!self.json) return; // text mode reports this on stderr
         try self.w.print("{{\"event\":\"ready\",\"reader\":\"{s}\",\"firmware\":\"", .{reader});
+
         for (firmware) |b| try self.w.print("{x:0>2}", .{b});
         try self.end();
     }
@@ -157,8 +165,10 @@ const Events = struct {
             try self.w.writeAll("{\"event\":\"tag\",\"uid\":\"");
             try writeUid(self.w, uid);
             try self.w.print("\",\"sak\":\"{x:0>2}", .{sak});
+
             return self.end();
         }
+
         try self.line("TAG", uid, false);
     }
 
@@ -166,8 +176,10 @@ const Events = struct {
         if (self.json) {
             try self.w.writeAll("{\"event\":\"removed\",\"uid\":\"");
             try writeUid(self.w, uid);
+
             return self.end();
         }
+
         try self.line("REMOVED", uid, true);
     }
 
@@ -204,6 +216,7 @@ fn readTag(dev: *core.Device, uid_buf: *[10]u8) !?Read {
         error.NoTarget => return null,
         else => return e,
     };
+
     if (target.uid.len > uid_buf.len) return error.Protocol;
     @memcpy(uid_buf[0..target.uid.len], target.uid);
     dev.release() catch {};
@@ -218,6 +231,7 @@ pub fn main(init: std.process.Init) !void {
 
     var args = try init.minimal.args.iterateAllocator(init.arena.allocator());
     defer args.deinit();
+
     _ = args.next(); // argv0
 
     while (args.next()) |arg| {
@@ -248,6 +262,7 @@ pub fn main(init: std.process.Init) !void {
 
     var real: native.NativeUsb = .{};
     defer real.close();
+
     var fake_reader: fake.Fake = .{};
     var usb: core.Usb = undefined;
 
@@ -300,9 +315,11 @@ pub fn main(init: std.process.Init) !void {
 
     var fw_text: [3 * 8]u8 = undefined;
     var fw_len: usize = 0;
+
     for (fw[0..@min(fw.len, 8)]) |b| {
         fw_len += (std.fmt.bufPrint(fw_text[fw_len..], " {x:0>2}", .{b}) catch unreachable).len;
     }
+
     term.print(.muted, "tapwire: {s}, PN532 firmware{s}", .{ reader_name, fw_text[0..fw_len] });
     term.print(.muted, "tapwire: {s}", .{if (opts.once) "waiting for a tag" else "waiting for tags (Ctrl+C to quit)"});
     try events.ready(reader_name, fw);

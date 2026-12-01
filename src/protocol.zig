@@ -215,6 +215,7 @@ pub const Led = struct {
 
     pub fn fromBytes(b: []const u8) Error!Led {
         if (b.len != len) return error.BadArgument;
+
         return .{ .state = b[0], .t1 = b[1], .t2 = b[2], .repeat = b[3], .buzzer = b[4] };
     }
 };
@@ -318,6 +319,7 @@ pub const Device = struct {
             error.Status => {},
             else => return e,
         };
+
         _ = try self.pn532(0x14, &.{ 0x01, 0x00 }, &scratch, 1000);
     }
 
@@ -410,6 +412,7 @@ pub const Device = struct {
         _ = self.apdu(try buildLedApdu(&apdu_buf, led), &out, 1000) catch |e| {
             // The reader answers 90 <LED state>, not 90 00.
             if (e == error.Status and self.sw >> 8 == 0x90) return;
+
             return e;
         };
     }
@@ -781,6 +784,7 @@ test "OpEngine release tolerates a muted reply" {
 
     var rbuf: [64]u8 = undefined;
     var mute = buildCcid(&rbuf, msg_slot_status, &.{}, 0) catch unreachable;
+
     rbuf[8] = 0xfe; // ICC_MUTE
     mute = rbuf[0..mute.len];
 

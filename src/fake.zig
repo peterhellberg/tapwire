@@ -29,6 +29,7 @@ const demo_script = [_]DemoStep{
 
 const demo_cycle_ms: u64 = blk: {
     var total: u64 = 0;
+
     for (demo_script) |step| total += step.ms;
     break :blk total;
 };
@@ -40,6 +41,7 @@ pub fn demoTagAt(elapsed_ms: u64) ?DemoTag {
         if (t < step.ms) return step.tag;
         t -= step.ms;
     }
+
     unreachable;
 }
 
@@ -213,6 +215,7 @@ pub const Fake = struct {
         } else if (ins == 0x00 and p1 == 0x40) { // LED / buzzer: FF 00 40 P2 04
             if (data.len != 4) return self.status(0x6a, 0x80);
             const state = apdu[3];
+
             self.led = .{ .state = state, .t1 = data[0], .t2 = data[1], .repeat = data[2], .buzzer = data[3] };
             if (self.log_feedback) self.logFeedback(self.led.?);
             // Real readers answer 90 <current LED state>.
@@ -227,9 +230,11 @@ pub const Fake = struct {
     fn logTagChange(self: *Fake) void {
         const len: u8 = if (self.has_target) self.uid_len else 0;
         const uid = self.uid[0..len];
+
         if (self.logged_uid_len) |prev| {
             if (prev == len and std.mem.eql(u8, self.logged_uid[0..prev], uid)) return;
         }
+
         if (len == 0) {
             if (self.logged_uid_len != null) {
                 term.print(.muted, "{s}: fake TAG removed", .{self.log_prefix});
@@ -238,12 +243,15 @@ pub const Fake = struct {
         } else {
             var text: [3 * 7]u8 = undefined;
             var n: usize = 0;
+
             for (uid, 0..) |b, i| {
                 n += (std.fmt.bufPrint(text[n..], "{s}{X:0>2}", .{ if (i == 0) "" else ":", b }) catch unreachable).len;
             }
+
             term.print(.muted, "{s}: fake TAG {s}", .{ self.log_prefix, text[0..n] });
             self.log_lines += 1;
         }
+
         @memcpy(self.logged_uid[0..len], uid);
         self.logged_uid_len = len;
     }
@@ -252,6 +260,7 @@ pub const Fake = struct {
     fn logFeedback(self: *Fake, led: core.Led) void {
         const green_blink = led.state & 0xa0 == 0xa0; // blink mask + initial on
         const red_blink = led.state & 0x50 == 0x50;
+
         if (green_blink or red_blink) {
             term.print(.muted, "{s}: fake FLASH {s} {d} ms x{d}", .{
                 self.log_prefix,
@@ -261,18 +270,22 @@ pub const Fake = struct {
             });
             self.log_lines += 1;
         }
+
         if (led.buzzer != 0) {
             const ms: u32 = switch (led.buzzer) {
                 1 => @as(u32, led.t1) * 100,
                 2 => @as(u32, led.t2) * 100,
                 else => (@as(u32, led.t1) + led.t2) * 100,
             };
+
             term.print(.muted, "{s}: fake BEEP {d} ms x{d}", .{ self.log_prefix, ms, led.repeat });
             self.log_lines += 1;
         }
+
         // Steady state each LED ends in, for the LEDs this command sets.
         const red_set = led.state & 0x04 != 0;
         const green_set = led.state & 0x08 != 0;
+
         if (red_set or green_set) {
             const red: []const u8 = if (!red_set) "" else if (led.state & 0x01 != 0) " red=on" else " red=off";
             const green: []const u8 = if (!green_set) "" else if (led.state & 0x02 != 0) " green=on" else " green=off";
