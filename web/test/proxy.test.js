@@ -1,4 +1,4 @@
-// Mocked-proxy smoke test for the JS/WASM boundary. Run: node --test web/test/
+// Mocked-proxy smoke test for the JS/WASM boundary. Run: node --test 'web/test/*.test.js'
 // Verifies that the browser transport speaks the native proxy's HTTP protocol.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";

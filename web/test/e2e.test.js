@@ -1,5 +1,5 @@
 // End-to-end test: real native proxy (software reader) + real WASM + JS transport.
-// Run after `zig build`: node --test web/test/
+// Run after `zig build`: node --test 'web/test/*.test.js'
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";

@@ -23,4 +23,4 @@ jobs:
       - name: Build native CLI, proxy and WASM module
         run: zig build --summary all
       - name: JS tests (mocked proxy, and real proxy with the software reader)
-        run: node --test web/test/
+        run: node --test 'web/test/*.test.js'
