@@ -1,0 +1,20 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: 0.17.1
+      - name: Install libusb-0.1 headers
+        run: sudo apt-get update && sudo apt-get install -y libusb-dev
+      - name: Protocol tests (fake ACR122U, no hardware)
+        run: zig build test --summary all
+      - name: Build native CLI and WASM module
+        run: zig build
+      - name: WebUSB/WASM boundary test (mocked device)
+        run: node web/test.js
