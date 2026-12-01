@@ -97,21 +97,52 @@ pub fn model(uid: []const u8) Model {
     return .{ .ramp = ramp, .accent_ramp = accent_ramp, .accent_row = accent_row, .cells = cells };
 }
 
-/// Number of terminal lines `writeRow` covers: two pixel rows per line.
+/// Number of terminal lines `writeRow` covers: two pixel rows per line. The
+/// grid has an odd number of rows, so the last line's lower half is left to
+/// the terminal's own background. No border is drawn around the grid.
 pub const lines = (grid + 1) / 2;
 
-/// Writes line `line` (0..lines) of the icon: `grid` cells of "▀", the
-/// foreground the upper pixel and the background the lower one, then resets
-/// the colors. Rows past the grid use the tile color.
-pub fn writeRow(w: *std.Io.Writer, m: Model, line: usize) !void {
+/// Color of grid pixel (x, y), or null below the grid.
+fn pixel(m: Model, x: usize, y: usize) ?u24 {
+    if (y >= grid) return null;
+    return m.color(m.cells[y * grid + x]);
+}
+
+fn writeRgb(w: *std.Io.Writer, layer: []const u8, rgb: u24) !void {
+    try w.print("{s};2;{d};{d};{d}", .{ layer, rgb >> 16, (rgb >> 8) & 0xff, rgb & 0xff });
+}
+
+/// Page background (Apollo grey 0) that dimmed icons fade toward.
+const fade_to: u24 = 0x090a14;
+
+/// Halfway between `rgb` and `fade_to`, like the web page's half-opacity
+/// icon for a removed tag (terminals have no transparency).
+fn dimmed(rgb: u24) u24 {
+    var out: u24 = 0;
+    inline for (.{ 16, 8, 0 }) |shift| {
+        const a: u24 = (rgb >> shift) & 0xff;
+        const b: u24 = (fade_to >> shift) & 0xff;
+        out |= ((a + b) / 2) << shift;
+    }
+    return out;
+}
+
+/// Writes line `line` (0..lines) of the icon as `grid` cells of "▀": the
+/// upper pixel as foreground, the lower as background (or the terminal's
+/// own background below the grid), then resets the colors. `dim` fades the
+/// colors, for a tag that has left the reader.
+pub fn writeRow(w: *std.Io.Writer, m: Model, line: usize, dim: bool) !void {
     for (0..grid) |x| {
-        const top = m.color(m.cells[(line * 2) * grid + x]);
-        const bottom_y = line * 2 + 1;
-        const bottom = if (bottom_y < grid) m.color(m.cells[bottom_y * grid + x]) else m.color(.empty);
-        try w.print("\x1b[38;2;{d};{d};{d};48;2;{d};{d};{d}m\u{2580}", .{
-            top >> 16,    (top >> 8) & 0xff,    top & 0xff,
-            bottom >> 16, (bottom >> 8) & 0xff, bottom & 0xff,
-        });
+        const top = pixel(m, x, line * 2).?;
+        try w.writeAll("\x1b[");
+        try writeRgb(w, "38", if (dim) dimmed(top) else top);
+        if (pixel(m, x, line * 2 + 1)) |bottom| {
+            try w.writeByte(';');
+            try writeRgb(w, "48", if (dim) dimmed(bottom) else bottom);
+        } else {
+            try w.writeAll(";49");
+        }
+        try w.writeAll("m\u{2580}");
     }
     try w.writeAll("\x1b[0m");
 }
@@ -135,4 +166,9 @@ test "model matches web/identicon.js" {
             try std.testing.expectEqual(want - '0', @backingInt(got));
         }
     }
+}
+
+test "dimmed fades halfway toward the page background" {
+    try std.testing.expectEqual(@as(u24, 0x090a14), dimmed(0x090a14));
+    try std.testing.expectEqual(@as(u24, 0x848489), dimmed(0xffffff)); // (ff+09)/2, (ff+0a)/2, (ff+14)/2
 }

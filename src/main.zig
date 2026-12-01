@@ -21,6 +21,7 @@ const core = @import("protocol.zig");
 const native = @import("libusb.zig");
 const fake = @import("fake.zig");
 const identicon = @import("identicon.zig");
+const term = @import("term.zig");
 
 const poll_interval_ms = 300;
 
@@ -107,10 +108,19 @@ const Events = struct {
     json: bool,
     /// Draw each tag's identicon next to text events (terminal only).
     icons: bool,
+    /// The last icon was followed by a blank line, which doubles as the
+    /// space above the next one, unless other output came in between.
+    spaced: bool = false,
+    /// Line count of other output on the terminal (the fake reader's log on
+    /// stderr), and its value when the last icon was drawn.
+    other_lines: ?*const usize = null,
+    other_lines_seen: usize = 0,
 
-    /// A text event: `LABEL uid`, or with icons the tag's identicon over
-    /// three lines with the label beside the middle one.
-    fn line(self: Events, label: []const u8, uid: []const u8) !void {
+    /// A text event: `LABEL uid`, or with icons the tag's identicon with the
+    /// label beside its middle and a blank line above and below.
+    /// `dim` marks a tag that has left: faded icon and faint text, like the
+    /// grey "Tag removed" entries on the web page.
+    fn line(self: *Events, label: []const u8, uid: []const u8, dim: bool) !void {
         if (!self.icons) {
             try self.w.print("{s} ", .{label});
             try writeUid(self.w, uid);
@@ -118,15 +128,20 @@ const Events = struct {
             return self.w.flush();
         }
         const m = identicon.model(uid);
+        const other = if (self.other_lines) |n| n.* else 0;
+        if (!self.spaced or other != self.other_lines_seen) try self.w.writeByte('\n');
         for (0..identicon.lines) |i| {
-            try identicon.writeRow(self.w, m, i);
-            if (i == identicon.lines / 2) {
-                try self.w.print("  {s} ", .{label});
+            try identicon.writeRow(self.w, m, i, dim);
+            if (i == identicon.lines / 2) { // beside the tile's middle
+                try self.w.print("  {s}{s} ", .{ if (dim) "\x1b[2m" else "", label });
                 try writeUid(self.w, uid);
+                if (dim) try self.w.writeAll("\x1b[0m");
             }
             try self.w.writeByte('\n');
         }
-        try self.w.writeByte('\n'); // keep consecutive icons apart
+        try self.w.writeByte('\n');
+        self.spaced = true;
+        self.other_lines_seen = if (self.other_lines) |n| n.* else 0;
         try self.w.flush();
     }
 
@@ -137,23 +152,23 @@ const Events = struct {
         try self.end();
     }
 
-    fn tag(self: Events, uid: []const u8, sak: u8) !void {
+    fn tag(self: *Events, uid: []const u8, sak: u8) !void {
         if (self.json) {
             try self.w.writeAll("{\"event\":\"tag\",\"uid\":\"");
             try writeUid(self.w, uid);
             try self.w.print("\",\"sak\":\"{x:0>2}", .{sak});
             return self.end();
         }
-        try self.line("TAG", uid);
+        try self.line("TAG", uid, false);
     }
 
-    fn removed(self: Events, uid: []const u8) !void {
+    fn removed(self: *Events, uid: []const u8) !void {
         if (self.json) {
             try self.w.writeAll("{\"event\":\"removed\",\"uid\":\"");
             try writeUid(self.w, uid);
             return self.end();
         }
-        try self.line("REMOVED", uid);
+        try self.line("REMOVED", uid, true);
     }
 
     fn failed(self: Events, err: anyerror) !void {
@@ -199,6 +214,8 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     var opts: Options = .{};
 
+    term.init(io, init.environ_map);
+
     var args = try init.minimal.args.iterateAllocator(init.arena.allocator());
     defer args.deinit();
     _ = args.next(); // argv0
@@ -223,7 +240,7 @@ pub fn main(init: std.process.Init) !void {
             usage();
             return;
         } else {
-            std.debug.print("tapwire: unknown option: {s}\n", .{arg});
+            term.print(.err, "tapwire: unknown option: {s}", .{arg});
             usage();
             std.process.exit(2);
         }
@@ -238,6 +255,7 @@ pub fn main(init: std.process.Init) !void {
         if (opts.demo) fake_reader.demo = .init(io);
         fake_reader.log_feedback = true; // stand-in for the LEDs and buzzer, on stderr
         fake_reader.log_prefix = "tapwire";
+        fake_reader.log_tags = false; // the TAG/REMOVED events already show them
         usb = fake_reader.usb();
     } else {
         real = native.NativeUsb.open() catch |e| {
@@ -256,7 +274,13 @@ pub fn main(init: std.process.Init) !void {
     const icons = !opts.json and opts.icons and
         (std.Io.File.stdout().isTty(io) catch false) and
         init.environ_map.get("NO_COLOR") == null;
-    const events: Events = .{ .w = &stdout.interface, .io = io, .json = opts.json, .icons = icons };
+    var events: Events = .{
+        .w = &stdout.interface,
+        .io = io,
+        .json = opts.json,
+        .icons = icons,
+        .other_lines = if (opts.fake) &fake_reader.log_lines else null,
+    };
 
     var dev = core.Device.init(usb);
     var fw_buf: [core.max_frame]u8 = undefined;
@@ -264,7 +288,7 @@ pub fn main(init: std.process.Init) !void {
         dev.setup() catch |e| break :blk e;
         break :blk dev.firmwareVersion(&fw_buf);
     } catch |e| {
-        std.debug.print("tapwire: reader setup failed ({s})\n", .{@errorName(e)});
+        term.print(.err, "tapwire: reader setup failed ({s})", .{@errorName(e)});
         try events.failed(e);
         std.process.exit(1);
     };
@@ -273,13 +297,16 @@ pub fn main(init: std.process.Init) !void {
     // LEDs show state at the reader: red while polling, green while a tag is
     // present, off once nothing is listening. Cosmetic, so best effort.
     installStopHandler();
-    dev.indicate(.ready, false, false) catch {};
 
-    std.debug.print("tapwire: {s}, PN532 firmware", .{reader_name});
-    for (fw) |b| std.debug.print(" {x:0>2}", .{b});
-    std.debug.print("\n", .{});
-    std.debug.print("tapwire: {s}\n", .{if (opts.once) "waiting for a tag" else "waiting for tags (Ctrl+C to quit)"});
+    var fw_text: [3 * 8]u8 = undefined;
+    var fw_len: usize = 0;
+    for (fw[0..@min(fw.len, 8)]) |b| {
+        fw_len += (std.fmt.bufPrint(fw_text[fw_len..], " {x:0>2}", .{b}) catch unreachable).len;
+    }
+    term.print(.muted, "tapwire: {s}, PN532 firmware{s}", .{ reader_name, fw_text[0..fw_len] });
+    term.print(.muted, "tapwire: {s}", .{if (opts.once) "waiting for a tag" else "waiting for tags (Ctrl+C to quit)"});
     try events.ready(reader_name, fw);
+    dev.indicate(.ready, false, false) catch {};
 
     // The tag currently in the field, to report only changes.
     var present_buf: [10]u8 = undefined;
@@ -290,7 +317,7 @@ pub fn main(init: std.process.Init) !void {
         if (stopping()) break;
         const read = readTag(&dev, &uid_buf) catch |e| {
             if (stopping()) break; // Ctrl+C interrupted the transfer
-            std.debug.print("tapwire: reader error ({s})\n", .{@errorName(e)});
+            term.print(.err, "tapwire: reader error ({s})", .{@errorName(e)});
             dev.indicate(.failed, false, false) catch {};
             try events.failed(e);
             std.process.exit(1);
@@ -307,7 +334,7 @@ pub fn main(init: std.process.Init) !void {
                 try events.tag(u, read.?.sak);
 
                 dev.indicate(.present, opts.flash, opts.beep) catch |e| {
-                    std.debug.print("tapwire: LED/buzzer failed ({s})\n", .{@errorName(e)});
+                    term.print(.err, "tapwire: LED/buzzer failed ({s})", .{@errorName(e)});
                 };
                 if (opts.once) {
                     // Let the flash and beep finish before going dark.
@@ -327,7 +354,10 @@ pub fn main(init: std.process.Init) !void {
         io.sleep(.fromMilliseconds(poll_interval_ms), .awake) catch {};
     }
 
-    // No "stopped" message: under `zig build run` the build runner exits on
-    // Ctrl+C first, so anything printed here lands after the shell prompt.
+    // Print nothing after Ctrl+C: it also stops the rest of a pipeline (or
+    // the `zig build run` runner), and the shell shows its prompt before we
+    // finish, so any output would land after it. That includes the fake
+    // reader's narration of the LEDs going off.
+    if (stopping()) fake_reader.log_feedback = false;
     dev.ledsOff() catch {};
 }
