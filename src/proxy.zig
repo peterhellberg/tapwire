@@ -10,8 +10,8 @@
 //!   OPTIONS /...    -> CORS preflight
 //!   POST /exchange  -> body: one CCID frame, response: the CCID reply
 //!
-//! Run `zig build run-proxy`, or `zig build run-proxy -- --fake` to use the
-//! software reader without hardware.
+//! Run `zig build run-proxy`, or `zig build run-proxy -- --fake` to use
+//! the software reader without hardware.
 
 const std = @import("std");
 const core = @import("protocol.zig");
@@ -29,127 +29,226 @@ const io_timeout_ms: u32 = 1000;
 const head_buffer_size = 8192;
 const body_buffer_size = 256;
 
-/// Only pages served from localhost may use the bridge. Anything else trying
-/// to read an NFC tag through the user's browser gets a 403.
+/// Accept only serialized HTTP(S) origins with an exact loopback hostname.
+///
+/// Accepted examples:
+///   http://localhost
+///   http://localhost:8000
+///   https://127.0.0.1:8765
+///   http://[::1]:8000
+///
+/// Paths, queries, fragments, credentials, malformed ports, and
+/// lookalike hostnames are rejected.
 pub fn allowedOrigin(value: []const u8) bool {
-    const prefixes = [_][]const u8{
-        "http://localhost", "https://localhost",
-        "http://127.0.0.1", "https://127.0.0.1",
-        "http://[::1]",     "https://[::1]",
+    const schemes = [_][]const u8{
+        "http://",
+        "https://",
     };
-    for (prefixes) |prefix| {
-        if (!std.mem.startsWith(u8, value, prefix)) continue;
-        const rest = value[prefix.len..];
-        if (rest.len == 0 or rest[0] == ':' or rest[0] == '/') return true;
+
+    var authority: ?[]const u8 = null;
+
+    for (schemes) |scheme| {
+        if (std.mem.startsWith(u8, value, scheme)) {
+            authority = value[scheme.len..];
+            break;
+        }
+    }
+
+    const rest = authority orelse return false;
+    if (rest.len == 0) return false;
+
+    const hosts = [_][]const u8{
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+    };
+
+    for (hosts) |host| {
+        if (!std.mem.startsWith(u8, rest, host)) continue;
+
+        const suffix = rest[host.len..];
+
+        // An origin cannot contain a path, query, or fragment.
+        if (suffix.len == 0) return true;
+
+        // Only a valid decimal port may follow the hostname.
+        if (suffix[0] != ':') continue;
+
+        const port_text = suffix[1..];
+        if (port_text.len == 0) continue;
+
+        // parseInt rejects anything but digits, so a path cannot follow.
+        const port = std.fmt.parseInt(u16, port_text, 10) catch continue;
+        if (port == 0) continue;
+
+        return true;
     }
 
     return false;
 }
 
-fn findHeader(request: *const http.Server.Request, name: []const u8) ?[]const u8 {
+fn findHeader(
+    request: *const http.Server.Request,
+    name: []const u8,
+) ?[]const u8 {
     var it = request.iterateHeaders();
+
     while (it.next()) |header| {
-        if (std.ascii.eqlIgnoreCase(header.name, name)) return header.value;
+        if (std.ascii.eqlIgnoreCase(header.name, name)) {
+            return header.value;
+        }
     }
 
     return null;
 }
 
-fn withCors(origin: ?[]const u8, storage: *[3]http.Header) []const http.Header {
-    var n: usize = 0;
+fn withCors(
+    origin: ?[]const u8,
+    storage: *[4]http.Header,
+) []const http.Header {
+    storage[0] = .{
+        .name = "access-control-allow-origin",
+        .value = origin orelse "*",
+    };
 
-    storage[n] = .{ .name = "access-control-allow-origin", .value = origin orelse "*" };
-    n += 1;
-    storage[n] = .{ .name = "access-control-allow-methods", .value = "GET, POST, OPTIONS" };
-    n += 1;
-    storage[n] = .{ .name = "access-control-allow-headers", .value = "content-type" };
-    n += 1;
-    return storage[0..n];
+    storage[1] = .{
+        .name = "access-control-allow-methods",
+        .value = "GET, POST, OPTIONS",
+    };
+
+    storage[2] = .{
+        .name = "access-control-allow-headers",
+        .value = "content-type",
+    };
+
+    storage[3] = .{
+        .name = "vary",
+        .value = "Origin",
+    };
+
+    return storage[0..4];
 }
 
-fn readBody(request: *http.Server.Request, out: []u8) ?[]const u8 {
+/// Reads a Content-Length-delimited request body.
+///
+/// Returns null for missing, empty, oversized, or otherwise invalid bodies.
+/// The body may then be partly unread, which is fine because every
+/// connection is closed after one response.
+fn readBody(
+    request: *http.Server.Request,
+    out: []u8,
+) ?[]const u8 {
     const len64 = request.head.content_length orelse return null;
 
     if (len64 == 0 or len64 > out.len) return null;
+
     const len: usize = @intCast(len64);
+
     var transfer: [body_buffer_size]u8 = undefined;
+
     const body = request.readerExpectNone(&transfer);
-    var vec = [_][]u8{out[0..len]};
+
+    var vec = [_][]u8{
+        out[0..len],
+    };
+
     body.readVecAll(&vec) catch return null;
 
     return out[0..len];
 }
 
-fn serveConnection(io: std.Io, stream: net.Stream, usb: core.Usb) !void {
+/// Send one response and tell the client the connection is done.
+fn respond(
+    request: *http.Server.Request,
+    body: []const u8,
+    status: http.Status,
+    cors: []const http.Header,
+) !void {
+    try request.respond(body, .{
+        .status = status,
+        .extra_headers = cors,
+        .keep_alive = false,
+    });
+}
+
+/// Serve exactly one request per connection.
+///
+/// The proxy is single-threaded, so a kept-alive connection would block
+/// every other client (another tab, or a fresh pooled connection from the
+/// same one) until the idle client closed it. Closing after each response
+/// costs one loopback handshake per exchange and also guarantees that an
+/// unread request body can never desynchronize the stream.
+fn serveConnection(
+    io: std.Io,
+    stream: net.Stream,
+    usb: core.Usb,
+) !void {
     var recv_buf: [head_buffer_size]u8 = undefined;
     var send_buf: [head_buffer_size]u8 = undefined;
+
     var reader = stream.reader(io, &recv_buf);
     var writer = stream.writer(io, &send_buf);
+
     var server: http.Server = .init(&reader.interface, &writer.interface);
 
-    while (true) {
-        var request = server.receiveHead() catch |e| switch (e) {
-            error.HttpConnectionClosing => return,
-            else => return e,
-        };
+    var request = server.receiveHead() catch |e| switch (e) {
+        error.HttpConnectionClosing => return,
+        else => return e,
+    };
 
-        const origin = findHeader(&request, "origin");
-        var cors_storage: [3]http.Header = undefined;
-        const cors = withCors(origin, &cors_storage);
+    const origin = findHeader(&request, "origin");
 
-        if (origin) |o| {
-            if (!allowedOrigin(o)) {
-                try request.respond("forbidden: not a localhost origin\n", .{ .status = .forbidden });
-                return;
-            }
+    var cors_storage: [4]http.Header = undefined;
+    const cors = withCors(origin, &cors_storage);
+
+    // Reject non-loopback browser origins (no CORS headers on purpose).
+    if (origin) |o| {
+        if (!allowedOrigin(o)) {
+            return respond(&request, "forbidden: not a localhost origin\n", .forbidden, &.{});
         }
-
-        if (std.mem.eql(u8, request.head.target, health_path)) {
-            try request.respond("tapwire-proxy ok\n", .{ .extra_headers = cors });
-            continue;
-        }
-
-        if (!std.mem.eql(u8, request.head.target, exchange_path)) {
-            try request.respond("not found\n", .{ .status = .not_found, .extra_headers = cors });
-            continue;
-        }
-
-        if (request.head.method == .OPTIONS) {
-            try request.respond("", .{ .status = .no_content, .extra_headers = cors });
-            continue;
-        }
-
-        if (request.head.method != .POST) {
-            try request.respond("POST required\n", .{ .status = .method_not_allowed, .extra_headers = cors });
-            continue;
-        }
-
-        var cmd: [core.max_frame]u8 = undefined;
-        const maybe_frame = readBody(&request, &cmd);
-
-        if (maybe_frame == null) {
-            try request.respond("bad request body\n", .{ .status = .bad_request, .extra_headers = cors });
-            continue;
-        }
-        const frame = maybe_frame.?;
-
-        if (!core.validCcidCommand(frame)) {
-            try request.respond("invalid CCID command\n", .{ .status = .bad_request, .extra_headers = cors });
-            continue;
-        }
-
-        var reply_buf: [core.max_frame]u8 = undefined;
-        const reply = core.exchangeCcid(usb, frame, &reply_buf, io_timeout_ms) catch |e| {
-            std.debug.print("tapwire-proxy: CCID exchange failed ({s})\n", .{@errorName(e)});
-            try request.respond("reader I/O failed\n", .{
-                .status = .internal_server_error,
-                .extra_headers = cors,
-            });
-            continue;
-        };
-
-        try request.respond(reply, .{ .extra_headers = cors });
     }
+
+    if (std.mem.eql(u8, request.head.target, health_path)) {
+        if (request.head.method != .GET) {
+            return respond(&request, "GET required\n", .method_not_allowed, cors);
+        }
+
+        return respond(&request, "tapwire-proxy ok\n", .ok, cors);
+    }
+
+    if (!std.mem.eql(u8, request.head.target, exchange_path)) {
+        return respond(&request, "not found\n", .not_found, cors);
+    }
+
+    // CORS preflight.
+    if (request.head.method == .OPTIONS) {
+        return respond(&request, "", .no_content, cors);
+    }
+
+    if (request.head.method != .POST) {
+        return respond(&request, "POST required\n", .method_not_allowed, cors);
+    }
+
+    // Read and validate one CCID command before touching USB.
+    var cmd: [core.max_frame]u8 = undefined;
+
+    const frame = readBody(&request, &cmd) orelse {
+        return respond(&request, "bad request body\n", .bad_request, cors);
+    };
+
+    if (!core.validCcidCommand(frame)) {
+        return respond(&request, "invalid CCID command\n", .bad_request, cors);
+    }
+
+    var reply_buf: [core.max_frame]u8 = undefined;
+
+    const reply = core.exchangeCcid(usb, frame, &reply_buf, io_timeout_ms) catch |e| {
+        std.debug.print("tapwire-proxy: CCID exchange failed ({s})\n", .{@errorName(e)});
+
+        return respond(&request, "reader I/O failed\n", .internal_server_error, cors);
+    };
+
+    return respond(&request, reply, .ok, cors);
 }
 
 fn usage() void {
@@ -166,6 +265,7 @@ fn usage() void {
 pub fn main(init: std.process.Init) !void {
     const alloc = init.arena.allocator();
     const io = init.io;
+
     var port: u16 = default_port;
     var fake = false;
 
@@ -173,6 +273,7 @@ pub fn main(init: std.process.Init) !void {
     defer args.deinit();
 
     _ = args.next(); // argv0
+
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--fake")) {
             fake = true;
@@ -190,96 +291,272 @@ pub fn main(init: std.process.Init) !void {
             usage();
             return;
         } else {
-            std.debug.print("tapwire-proxy: unknown option: {s}\n", .{arg});
+            std.debug.print(
+                "tapwire-proxy: unknown option: {s}\n",
+                .{arg},
+            );
+
             usage();
             return error.BadArgument;
         }
     }
 
-    var real: native.NativeUsb = undefined;
+    var real: native.NativeUsb = .{};
+    // Must live at function scope: a defer inside the else-branch below
+    // would close the device as soon as the branch ends, leaving a null
+    // handle so every USB write fails with error.Io.
+    defer real.close();
     var fake_reader: Fake = .{};
     var usb: core.Usb = undefined;
 
     if (fake) {
         usb = fake_reader.usb();
-        std.debug.print("tapwire-proxy: using software reader (no hardware)\n", .{});
+
+        std.debug.print(
+            "tapwire-proxy: using software reader (no hardware)\n",
+            .{},
+        );
     } else {
         real = native.NativeUsb.open() catch |e| {
             native.reportOpenError("tapwire-proxy: ", e);
             return;
         };
-        defer real.close();
 
         usb = real.usb();
     }
 
     var address = try net.IpAddress.parse("127.0.0.1", port);
-    var server = try address.listen(io, .{ .reuse_address = true });
+
+    var server = try address.listen(
+        io,
+        .{
+            .reuse_address = true,
+        },
+    );
+
     defer server.deinit(io);
 
-    std.debug.print("tapwire-proxy: listening on http://{f}{s}\n", .{ server.socket.address, exchange_path });
+    std.debug.print(
+        "tapwire-proxy: listening on http://{f}{s}\n",
+        .{
+            server.socket.address,
+            exchange_path,
+        },
+    );
 
     while (true) {
         var stream = server.accept(io) catch |e| {
-            std.debug.print("tapwire-proxy: accept failed ({s})\n", .{@errorName(e)});
+            std.debug.print(
+                "tapwire-proxy: accept failed ({s})\n",
+                .{@errorName(e)},
+            );
+
+            // An accept error is currently treated as fatal.
             return;
         };
+
         serveConnection(io, stream, usb) catch |e| {
-            std.debug.print("tapwire-proxy: connection closed ({s})\n", .{@errorName(e)});
+            std.debug.print(
+                "tapwire-proxy: connection closed ({s})\n",
+                .{@errorName(e)},
+            );
         };
+
         stream.close(io);
     }
 }
 
-test "allowedOrigin accepts only browser origins on loopback" {
-    try std.testing.expect(allowedOrigin("http://localhost:8000"));
-    try std.testing.expect(allowedOrigin("http://127.0.0.1:8000"));
-    try std.testing.expect(allowedOrigin("https://localhost"));
-    try std.testing.expect(!allowedOrigin("http://localhost.evil.example"));
-    try std.testing.expect(!allowedOrigin("https://evil.example"));
-    try std.testing.expect(!allowedOrigin("http://127.0.0.1.evil.example"));
+// -----------------------------------------------------------------------------
+// Tests
+// -----------------------------------------------------------------------------
+
+test "allowedOrigin accepts localhost origins" {
+    try std.testing.expect(
+        allowedOrigin("http://localhost"),
+    );
+
+    try std.testing.expect(
+        allowedOrigin("http://localhost:8000"),
+    );
+
+    try std.testing.expect(
+        allowedOrigin("https://localhost"),
+    );
+
+    try std.testing.expect(
+        allowedOrigin("https://localhost:443"),
+    );
+
+    try std.testing.expect(
+        allowedOrigin("http://127.0.0.1:8000"),
+    );
+
+    try std.testing.expect(
+        allowedOrigin("https://127.0.0.1"),
+    );
+
+    try std.testing.expect(
+        allowedOrigin("http://[::1]:8000"),
+    );
+}
+
+test "allowedOrigin rejects non-loopback and malformed origins" {
+    try std.testing.expect(
+        !allowedOrigin("http://localhost.evil.example"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("https://evil.example"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://127.0.0.1.evil.example"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://localhost:"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://localhost:abc"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://localhost:99999"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://localhost:0"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://localhost/path"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://localhost?query"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://localhost#fragment"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("http://localhost@evil.example"),
+    );
+
+    try std.testing.expect(
+        !allowedOrigin("ftp://localhost"),
+    );
 }
 
 test "validCcidCommand checks the header length" {
-    const frame = [_]u8{ 0x6f, 5, 0, 0, 0, 0, 1, 0, 0, 0, 0xff, 0, 0, 0, 0 };
-    try std.testing.expect(core.validCcidCommand(&frame));
-    try std.testing.expect(!core.validCcidCommand(frame[0..14]));
-    var bad = frame;
+    const frame = [_]u8{
+        0x6f, 5, 0, 0, 0, 0, 1, 0, 0, 0, 0xff, 0, 0, 0, 0,
+    };
 
+    try std.testing.expect(
+        core.validCcidCommand(&frame),
+    );
+
+    try std.testing.expect(
+        !core.validCcidCommand(frame[0..14]),
+    );
+
+    var bad = frame;
     bad[1] = 6;
-    try std.testing.expect(!core.validCcidCommand(&bad));
+
+    try std.testing.expect(
+        !core.validCcidCommand(&bad),
+    );
 }
 
 test "exchangeCcid reassembles a split CCID reply" {
     const FakeUsb = struct {
         writes: usize = 0,
-        chunks: [2][]const u8 = .{ &.{ 0x80, 6, 0, 0, 0, 0, 1, 0, 0x81, 0 }, &.{ 0xd5, 0x03, 1, 2, 0x90, 0 } },
+
+        chunks: [2][]const u8 = .{
+            &.{
+                0x80, 6, 0, 0, 0, 0, 1, 0, 0x81, 0,
+            },
+            &.{
+                0xd5, 0x03, 1, 2, 0x90, 0,
+            },
+        },
+
         next: usize = 0,
 
-        fn writeFn(ctx: *anyopaque, _: []const u8, _: u32) anyerror!usize {
+        fn writeFn(
+            ctx: *anyopaque,
+            data: []const u8,
+            _: u32,
+        ) anyerror!usize {
             const self: *@This() = @ptrCast(@alignCast(ctx));
 
             self.writes += 1;
-            return 15;
+
+            return data.len;
         }
 
-        fn readFn(ctx: *anyopaque, buf: []u8, _: u32) anyerror!usize {
+        fn readFn(
+            ctx: *anyopaque,
+            buf: []u8,
+            _: u32,
+        ) anyerror!usize {
             const self: *@This() = @ptrCast(@alignCast(ctx));
+
+            if (self.next >= self.chunks.len) {
+                return error.UnexpectedRead;
+            }
+
             const chunk = self.chunks[self.next];
 
             self.next += 1;
+
+            if (chunk.len > buf.len) {
+                return error.BufferTooSmall;
+            }
+
             @memcpy(buf[0..chunk.len], chunk);
+
             return chunk.len;
         }
 
         fn usb(self: *@This()) core.Usb {
-            return .{ .ctx = self, .writeFn = writeFn, .readFn = readFn };
+            return .{
+                .ctx = self,
+                .writeFn = writeFn,
+                .readFn = readFn,
+            };
         }
     };
 
     var fake = FakeUsb{};
+
     var buf: [core.max_frame]u8 = undefined;
-    const cmd = [_]u8{ 0x6f, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0xff };
-    const reply = try core.exchangeCcid(fake.usb(), &cmd, &buf, 100);
-    try std.testing.expectEqualSlices(u8, &.{ 0x80, 6, 0, 0, 0, 0, 1, 0, 0x81, 0, 0xd5, 0x03, 1, 2, 0x90, 0 }, reply);
+
+    const cmd = [_]u8{
+        0x6f, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0xff,
+    };
+
+    const reply = try core.exchangeCcid(
+        fake.usb(),
+        &cmd,
+        &buf,
+        100,
+    );
+
+    try std.testing.expectEqual(
+        @as(usize, 1),
+        fake.writes,
+    );
+
+    try std.testing.expectEqualSlices(
+        u8,
+        &.{
+            0x80, 6, 0,    0,    0, 0, 1,    0,
+            0x81, 0, 0xd5, 0x03, 1, 2, 0x90, 0,
+        },
+        reply,
+    );
 }
