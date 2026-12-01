@@ -120,8 +120,8 @@ proxy or reader goes away.
 - Each newly detected tag gets a short green LED flash and a beep on the
   reader.
 - **Settings** holds the proxy URL (for `--port`; changing it reconnects)
-  and a toggle for the flash and beep. Settings and the Auto-read choice are
-  remembered in the browser.
+  and separate toggles for the LED flash and the beep. Settings and the
+  Auto-read choice are remembered in the browser (`localStorage`).
 
 > [!NOTE]
 > Browsers only let the page reach the proxy from a secure context, so serve
@@ -139,7 +139,7 @@ await reader.setup();
 const uid = await reader.poll(); // Uint8Array, or null if no tag
 if (uid) {
   await reader.release();
-  await reader.signal(); // green flash + beep
+  await reader.signal(); // green flash + beep; or signal({ flash, beep })
 }
 ```
 
@@ -293,6 +293,9 @@ split-phase version behind the WASM exports.
   natively and in WASM.
 - LED control answers `90 <LED state>` rather than `90 00`; both drivers
   accept any `90 xx`.
+- The reader beeps on its own whenever it detects a card. Setup turns that off
+  (`FF 00 52 00 00`, best effort), so the only beep is the one asked for via
+  `setLed`/`signal`.
 
 > [!WARNING]
 > Never call `usb_set_configuration` on an already-configured ACR122; it
