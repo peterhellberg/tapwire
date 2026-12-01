@@ -57,8 +57,10 @@ tag on the reader. The page connects by itself and reads tags automatically.
 > page is opened from `localhost`.
 
 > [!TIP]
-> No reader at hand? Run `zig build run-proxy -- --fake` instead to bridge a
-> software ACR122U that always has a tag in the field.
+> No reader at hand? Run `zig build proxy -- --fake` instead to bridge a
+> software ACR122U that always has a tag in the field, or
+> `zig build proxy -- --demo` for one whose tags arrive, leave and swap on a
+> 13-second loop, which exercises every state of the page.
 
 ## Requirements
 
@@ -93,8 +95,9 @@ tag on the reader. The page connects by itself and reads tags automatically.
 ```sh
 zig build                       # tapwire, tapwire-proxy and tapwire.wasm
 zig build run                   # print the PN532 version, poll for a tag 5 times
-zig build run-proxy             # serve the reader on http://127.0.0.1:8765/exchange
-zig build run-proxy -- --fake   # same, with the software reader
+zig build proxy                 # serve the reader on http://127.0.0.1:8765/exchange
+zig build proxy -- --fake       # same, with the software reader
+zig build proxy -- --demo       # software reader with tags coming and going
 zig build web                   # build, then serve web/ with live reload
 ```
 
@@ -231,8 +234,10 @@ network.
 | `GET /health`    | `tapwire-proxy ok`                        |
 | `OPTIONS /…`     | CORS preflight                            |
 
-Options: `--port <n>` (`0` picks a free port and prints it), `--fake`, and
-`--help`.
+Options: `--port <n>` (`0` picks a free port and prints it), `--fake`,
+`--demo` (the software reader with a repeating cycle of no tag, a 7-byte tag,
+removal, a 4-byte tag, then a direct swap to another 7-byte tag; implies
+`--fake`), and `--help`.
 
 > [!CAUTION]
 > Requests carrying an `Origin` header are rejected unless the origin is
