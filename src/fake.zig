@@ -4,6 +4,59 @@
 const std = @import("std");
 const core = @import("protocol.zig");
 
+/// A tag the demo cycle can place on the fake reader.
+pub const DemoTag = struct {
+    uid: []const u8,
+};
+
+/// One step of the demo cycle: a tag (or none) for `ms` milliseconds.
+const DemoStep = struct {
+    ms: u32,
+    tag: ?DemoTag,
+};
+
+/// Repeating script for `tapwire-proxy --fake --demo`. Covers every
+/// auto-read transition: arrival, removal, a 4-byte UID, and a swap from one
+/// tag straight to another without a gap.
+const demo_script = [_]DemoStep{
+    .{ .ms = 2000, .tag = null },
+    .{ .ms = 3000, .tag = .{ .uid = &.{ 0x04, 0x5c, 0x7e, 0x22, 0x91, 0x6b, 0x80 } } },
+    .{ .ms = 2000, .tag = null },
+    .{ .ms = 3000, .tag = .{ .uid = &.{ 0xb3, 0x71, 0x0c, 0x5e } } },
+    .{ .ms = 3000, .tag = .{ .uid = &.{ 0x04, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6 } } },
+};
+
+const demo_cycle_ms: u64 = blk: {
+    var total: u64 = 0;
+    for (demo_script) |step| total += step.ms;
+    break :blk total;
+};
+
+/// The tag present `elapsed_ms` into the demo cycle, if any.
+pub fn demoTagAt(elapsed_ms: u64) ?DemoTag {
+    var t = elapsed_ms % demo_cycle_ms;
+    for (demo_script) |step| {
+        if (t < step.ms) return step.tag;
+        t -= step.ms;
+    }
+    unreachable;
+}
+
+/// Clock for the demo cycle; time starts when the proxy starts.
+pub const Demo = struct {
+    io: std.Io,
+    start: std.Io.Timestamp,
+
+    pub fn init(io: std.Io) Demo {
+        return .{ .io = io, .start = std.Io.Clock.awake.now(io) };
+    }
+
+    fn elapsedMs(self: Demo) u64 {
+        const now = std.Io.Clock.awake.now(self.io);
+        return @intCast(@max(0, self.start.durationTo(now).toMilliseconds()));
+    }
+};
+
 pub const Fake = struct {
     uid: [7]u8 = .{ 0x04, 0xa1, 0xb2, 0xc3, 0xd4, 0xe5, 0xf6 },
     uid_len: u8 = 7,
@@ -19,6 +72,10 @@ pub const Fake = struct {
     released: bool = false,
     next_status: ?u16 = null, // one-shot APDU status injection
     mute_once: bool = false, // one-shot ICC_MUTE at the CCID layer
+    demo: ?Demo = null, // when set, polls follow `demo_script` over time
+    log_feedback: bool = false, // print tag changes and FLASH/BEEP, standing in for the hardware
+    logged_uid: [7]u8 = undefined, // last tag state printed, to log changes only
+    logged_uid_len: ?u8 = null, // null: nothing printed yet; 0: no tag
 
     seq: u8 = 0,
     pending: [core.max_frame]u8 = undefined,
@@ -69,11 +126,23 @@ pub const Fake = struct {
         self.reply(buf[0 .. 4 + params.len]);
     }
 
+    fn setDemoTag(self: *Fake, tag: ?DemoTag) void {
+        const t = tag orelse {
+            self.has_target = false;
+            return;
+        };
+        self.has_target = true;
+        self.uid_len = @intCast(t.uid.len);
+        @memcpy(self.uid[0..t.uid.len], t.uid);
+    }
+
     fn handlePn532(self: *Fake, cmd: u8, params: []const u8) void {
         switch (cmd) {
             0x14 => self.pn532Reply(cmd, &.{0x01}), // SAMConfiguration
             0x02 => self.pn532Reply(cmd, &self.firmware),
             0x4a => { // InListPassiveTarget
+                if (self.demo) |demo| self.setDemoTag(demoTagAt(demo.elapsedMs()));
+                if (self.log_feedback) self.logTagChange();
                 if (!self.has_target) {
                     self.pn532Reply(cmd, &.{0});
                     return;
@@ -141,10 +210,51 @@ pub const Fake = struct {
             if (data.len != 4) return self.status(0x6a, 0x80);
             const state = apdu[3];
             self.led = .{ .state = state, .t1 = data[0], .t2 = data[1], .repeat = data[2], .buzzer = data[3] };
+            if (self.log_feedback) logFeedback(self.led.?);
             // Real readers answer 90 <current LED state>.
             self.status(0x90, state & 0x03);
         } else {
             self.status(0x6d, 0x00);
+        }
+    }
+
+    /// Print the tag a poll reports, but only when it differs from the last
+    /// one printed, so the log reads as a timeline next to FLASH/BEEP.
+    fn logTagChange(self: *Fake) void {
+        const len: u8 = if (self.has_target) self.uid_len else 0;
+        const uid = self.uid[0..len];
+        if (self.logged_uid_len) |prev| {
+            if (prev == len and std.mem.eql(u8, self.logged_uid[0..prev], uid)) return;
+        }
+        if (len == 0) {
+            if (self.logged_uid_len != null) std.debug.print("tapwire-proxy: fake TAG removed\n", .{});
+        } else {
+            std.debug.print("tapwire-proxy: fake TAG ", .{});
+            for (uid, 0..) |b, i| std.debug.print("{s}{X:0>2}", .{ if (i == 0) "" else ":", b });
+            std.debug.print("\n", .{});
+        }
+        @memcpy(self.logged_uid[0..len], uid);
+        self.logged_uid_len = len;
+    }
+
+    /// The fake has no LED or buzzer, so say what the real reader would do.
+    fn logFeedback(led: core.Led) void {
+        const green_blink = led.state & 0xa0 == 0xa0; // blink mask + initial on
+        const red_blink = led.state & 0x50 == 0x50;
+        if (green_blink or red_blink) {
+            std.debug.print("tapwire-proxy: fake FLASH {s} {d} ms x{d}\n", .{
+                if (green_blink and red_blink) "green+red" else if (green_blink) "green" else "red",
+                @as(u32, led.t1) * 100,
+                led.repeat,
+            });
+        }
+        if (led.buzzer != 0) {
+            const ms: u32 = switch (led.buzzer) {
+                1 => @as(u32, led.t1) * 100,
+                2 => @as(u32, led.t2) * 100,
+                else => (@as(u32, led.t1) + led.t2) * 100,
+            };
+            std.debug.print("tapwire-proxy: fake BEEP {d} ms x{d}\n", .{ ms, led.repeat });
         }
     }
 
@@ -285,4 +395,27 @@ test "fake reader: drives the WASM op engine too" {
     engine = .{};
     _ = try runOp(&fake, &engine, .init, &.{}, &out);
     try std.testing.expect(fake.powered_on);
+}
+
+test "demo cycle: empty, tags, removal and a direct swap, then repeat" {
+    try std.testing.expectEqual(@as(?DemoTag, null), demoTagAt(0));
+    try std.testing.expectEqual(@as(usize, 7), demoTagAt(2000).?.uid.len);
+    try std.testing.expectEqual(@as(?DemoTag, null), demoTagAt(5500));
+    try std.testing.expectEqual(@as(usize, 4), demoTagAt(7000).?.uid.len);
+    // Swap: tag C follows tag B with no empty step in between.
+    try std.testing.expectEqual(@as(u8, 0xb3), demoTagAt(9999).?.uid[0]);
+    try std.testing.expectEqual(@as(u8, 0xa1), demoTagAt(10000).?.uid[1]);
+    try std.testing.expectEqual(@as(?DemoTag, null), demoTagAt(demo_cycle_ms));
+}
+
+test "fake reader: demo tag changes what a poll returns" {
+    var fake = Fake{};
+    var dev = core.Device.init(fake.usb());
+    var out: [core.max_frame]u8 = undefined;
+
+    fake.setDemoTag(demoTagAt(7000));
+    try std.testing.expectEqualSlices(u8, &.{ 0xb3, 0x71, 0x0c, 0x5e }, (try core.parseTarget(try dev.poll(&out))).uid);
+
+    fake.setDemoTag(null);
+    try std.testing.expectError(error.NoTarget, core.parseTarget(try dev.poll(&out)));
 }

@@ -10,7 +10,7 @@
 //!   OPTIONS /...    -> CORS preflight
 //!   POST /exchange  -> body: one CCID frame, response: the CCID reply
 //!
-//! Run `zig build run-proxy`, or `zig build run-proxy -- --fake` to use
+//! Run `zig build proxy`, or `zig build proxy -- --fake` to use
 //! the software reader without hardware.
 
 const std = @import("std");
@@ -253,9 +253,10 @@ fn serveConnection(
 
 fn usage() void {
     std.debug.print(
-        \\Usage: tapwire-proxy [--fake] [--port N]
+        \\Usage: tapwire-proxy [--fake | --demo] [--port N]
         \\
         \\  --fake       use the software ACR122U instead of real hardware
+        \\  --demo       software ACR122U whose tags come and go on a 13 s loop
         \\  --port N     listen on 127.0.0.1:N (default: 8765; 0 picks a free port)
         \\  --help       show this help
         \\
@@ -268,6 +269,7 @@ pub fn main(init: std.process.Init) !void {
 
     var port: u16 = default_port;
     var fake = false;
+    var demo = false;
 
     var args = try init.minimal.args.iterateAllocator(alloc);
     defer args.deinit();
@@ -277,6 +279,10 @@ pub fn main(init: std.process.Init) !void {
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--fake")) {
             fake = true;
+        } else if (std.mem.eql(u8, arg, "--demo")) {
+            // Only the software reader can run the demo, so imply it.
+            fake = true;
+            demo = true;
         } else if (std.mem.eql(u8, arg, "--port")) {
             const value = args.next() orelse {
                 usage();
@@ -310,11 +316,13 @@ pub fn main(init: std.process.Init) !void {
     var usb: core.Usb = undefined;
 
     if (fake) {
+        if (demo) fake_reader.demo = .init(io);
+        fake_reader.log_feedback = true;
         usb = fake_reader.usb();
 
         std.debug.print(
-            "tapwire-proxy: using software reader (no hardware)\n",
-            .{},
+            "tapwire-proxy: using software reader (no hardware){s}\n",
+            .{if (demo) ", demo cycle" else ""},
         );
     } else {
         real = native.NativeUsb.open() catch |e| {
