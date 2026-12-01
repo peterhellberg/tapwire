@@ -78,10 +78,12 @@ pub fn allowedOrigin(value: []const u8) bool {
         if (suffix[0] != ':') continue;
 
         const port_text = suffix[1..];
+
         if (port_text.len == 0) continue;
 
         // parseInt rejects anything but digits, so a path cannot follow.
         const port = std.fmt.parseInt(u16, port_text, 10) catch continue;
+
         if (port == 0) continue;
 
         return true;
@@ -202,6 +204,7 @@ fn serveConnection(
     const origin = findHeader(&request, "origin");
 
     var cors_storage: [4]http.Header = undefined;
+
     const cors = withCors(origin, &cors_storage);
 
     // Reject non-loopback browser origins (no CORS headers on purpose).

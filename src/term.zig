@@ -35,6 +35,7 @@ pub fn init(io: std.Io, environ: *const std.process.Environ.Map) void {
 pub fn print(style: Style, comptime fmt: []const u8, args: anytype) void {
     comptime if (std.mem.indexOfScalar(u8, fmt, '\n') != null) @compileError("one line per call, without the newline");
     var buf: [512]u8 = undefined;
+
     const line = if (color)
         std.fmt.bufPrint(&buf, "{s}" ++ fmt ++ "\x1b[0m\n", .{style.sgr()} ++ args)
     else

@@ -243,6 +243,7 @@ pub const Fake = struct {
             const state = apdu[3];
 
             self.led = .{ .state = state, .t1 = data[0], .t2 = data[1], .repeat = data[2], .buzzer = data[3] };
+
             if (self.log_feedback) self.logFeedback(self.led.?);
 
             // Real readers answer 90 <current LED state>.
@@ -337,6 +338,7 @@ pub const Fake = struct {
 
         const len: usize = @as(usize, bytes[1]) | (@as(usize, bytes[2]) << 8) |
             (@as(usize, bytes[3]) << 16) | (@as(usize, bytes[4]) << 24);
+
         if (10 + len > bytes.len) return error.Protocol;
 
         switch (bytes[0]) {
@@ -354,6 +356,7 @@ pub const Fake = struct {
 
     fn readFn(ctx: *anyopaque, buf: []u8, _: u32) anyerror!usize {
         const self: *Fake = @ptrCast(@alignCast(ctx));
+
         if (self.pending_off >= self.pending_len) return error.Timeout;
 
         const n = @min(@min(self.packet_size, buf.len), self.pending_len - self.pending_off);
@@ -370,10 +373,12 @@ pub const Fake = struct {
 
 fn readFrame(usb: core.Usb, buf: []u8) ![]const u8 {
     var n: usize = 0;
+
     while (n < 10) n += try usb.read(buf[n..], 1000);
 
     const total = 10 + @as(usize, buf[1]) + (@as(usize, buf[2]) << 8) +
         (@as(usize, buf[3]) << 16) + (@as(usize, buf[4]) << 24);
+
     while (n < total) n += try usb.read(buf[n..total], 1000);
 
     return buf[0..n];
@@ -390,6 +395,7 @@ fn runOp(fake: *Fake, engine: *core.OpEngine, op: core.Op, data: []const u8, res
         _ = try usb.write(tx[0..frame_len], 1000);
 
         var rx: [core.max_frame]u8 = undefined;
+
         const frame = try readFrame(usb, &rx);
         const step = try engine.feed(frame, &scratch);
 
@@ -433,6 +439,7 @@ test "fake reader: no target reports NoTarget" {
     try dev.setup();
 
     var out: [core.max_frame]u8 = undefined;
+
     const resp = try dev.poll(&out);
 
     try std.testing.expectError(error.NoTarget, core.parseTarget(resp));
@@ -469,6 +476,7 @@ test "fake reader: injected error status" {
     var fake = Fake{ .next_status = 0x6382 };
     var dev = core.Device.init(fake.usb());
     var out: [core.max_frame]u8 = undefined;
+
     const result = dev.firmwareVersion(&out);
 
     try std.testing.expectError(error.Status, result);

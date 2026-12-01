@@ -71,12 +71,14 @@ export fn tapwire_parse_target(resp: [*]const u8, resp_len: u32, uid_out: [*]u8,
 test "wasm ABI: full poll exchange" {
     var tx: [core.max_frame]u8 = undefined;
     var out: [core.max_frame]u8 = undefined;
+
     const code = tapwire_begin(@backingInt(core.Op.poll), &.{}, 0, &tx, tx.len);
 
     try std.testing.expect(code < -1);
     try std.testing.expectEqual(@as(usize, 19), @as(usize, @intCast(-code - 2)));
 
     var rbuf: [64]u8 = undefined;
+
     const reply = core.buildCcid(&rbuf, 0x80, &.{ 0xd5, 0x4b, 1, 1, 0x04, 0x00, 0x08, 4, 0xde, 0xad, 0xbe, 0xef, 0x90, 0x00 }, 0) catch unreachable;
     const done = tapwire_feed(reply.ptr, @intCast(reply.len), &out, @intCast(out.len));
 

@@ -21,8 +21,10 @@ pub const NativeUsb = struct {
 
         while (bus) |b| {
             var dev = b.devices;
+
             while (dev) |d| {
                 const desc = d.descriptor;
+
                 if (desc.idVendor == core.VID_ACS and core.isSupportedPid(desc.idProduct)) {
                     found = true;
 
@@ -74,6 +76,7 @@ pub const NativeUsb = struct {
             if ((e.bmAttributes & 0x03) != 2) continue; // bulk only
 
             const addr = e.bEndpointAddress;
+
             if ((addr & 0x80) != 0) {
                 self.ep_in = addr;
             } else {
@@ -93,6 +96,7 @@ pub const NativeUsb = struct {
         if (n < 0) return error.Io;
 
         const written: usize = @intCast(n);
+
         if (written != bytes.len) return error.Io;
 
         // Terminate a full packet with a ZLP. libusb-0.1 (including the

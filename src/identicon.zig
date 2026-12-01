@@ -69,6 +69,7 @@ pub fn model(uid: []const u8) Model {
     // Silhouette: one bit per free cell (about half filled), mirrored. Too
     // sparse: add a center column, then a center cross.
     var shape: u15 = @truncate(b);
+
     if (@popCount(shape) < min_body) shape |= 0b100_100_100_100_100;
 
     if (@popCount(shape) < min_body) shape |= 0b000_000_111_000_000;
@@ -79,6 +80,7 @@ pub fn model(uid: []const u8) Model {
         for (0..half) |x| {
             // Three bits per row, the center column (x = 2) highest.
             const bit: u4 = @intCast(y * half + (half - 1 - x));
+
             if (shape & (@as(u15, 1) << bit) == 0) continue;
 
             cells[y * grid + x] = .body;

@@ -236,6 +236,7 @@ fn readTag(dev: *core.Device, uid_buf: *[10]u8) !?Read {
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
+
     var opts: Options = .{};
 
     term.init(io, init.environ_map);
@@ -297,11 +298,13 @@ pub fn main(init: std.process.Init) !void {
     // Streaming, not positional: with `>log 2>&1` stdout and stderr share one
     // file, and positional writes would overwrite the stderr lines.
     var stdout = std.Io.File.stdout().writerStreaming(io, &stdout_buf);
+
     // Identicons only for a person at a color terminal: not in JSON, not
     // when piped, and not with NO_COLOR (https://no-color.org) set.
     const icons = !opts.json and opts.icons and
         (std.Io.File.stdout().isTty(io) catch false) and
         init.environ_map.get("NO_COLOR") == null;
+
     var events: Events = .{
         .w = &stdout.interface,
         .io = io,
@@ -312,6 +315,7 @@ pub fn main(init: std.process.Init) !void {
 
     var dev = core.Device.init(usb);
     var fw_buf: [core.max_frame]u8 = undefined;
+
     const fw = blk: {
         dev.setup() catch |e| break :blk e;
 
