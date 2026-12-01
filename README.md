@@ -323,11 +323,11 @@ card reader.
 | Path                                                | Contents                                                      |
 | --------------------------------------------------- | ------------------------------------------------------------- |
 | `src/abi.zig`                                       | Minimal libusb-0.1 ABI declarations, no C headers needed      |
-| `src/protocol.zig`                                  | Protocol core: CCID, APDUs, PN532, `Device` and `Engine`      |
 | `src/fake.zig`                                      | Software ACR122U for tests                                    |
 | `src/identicon.zig`                                 | Terminal identicons, matching `web/identicon.js`              |
 | `src/libusb.zig`                                    | Native bulk USB transport                                     |
 | `src/main.zig`                                      | CLI: reports tags as they come and go, optionally as JSON     |
+| `src/protocol.zig`                                  | Protocol core: CCID, APDUs, PN532, `Device` and `Engine`      |
 | `src/proxy.zig`                                     | Loopback HTTP bridge, one CCID exchange per POST              |
 | `src/wasm.zig`                                      | WebAssembly exports                                           |
 | `web/index.html`                                    | Demo page, with `style.css`, `app.js` and `identicon.js`      |
