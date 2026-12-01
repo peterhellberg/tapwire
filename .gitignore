@@ -1,6 +1,7 @@
 # Zig build output
 .zig-cache/
 zig-out/
+web/tapwire.wasm
 
 # Node / coverage artifacts
 node_modules/

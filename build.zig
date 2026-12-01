@@ -19,6 +19,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(native_exe);
 
     const run = b.addRunArtifact(native_exe);
+    run.addPassthruArgs(); // zig build run -- <args>
     b.step("run", "Open the reader and poll for a tag").dependOn(&run.step);
 
     // Native HTTP bridge: lets browsers without usable WebUSB reach the reader.
@@ -36,6 +37,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(proxy_exe);
 
     const run_proxy = b.addRunArtifact(proxy_exe);
+    run_proxy.addPassthruArgs(); // zig build run-proxy -- --fake
     b.step("run-proxy", "Serve the reader over loopback HTTP for the browser").dependOn(&run_proxy.step);
 
     // Protocol tests, including the fake reader. No hardware needed.
@@ -69,4 +71,20 @@ pub fn build(b: *std.Build) void {
     });
     wasm_exe.entry = .disabled;
     b.installArtifact(wasm_exe);
+
+    // Also place the module next to the web client so it loads as
+    // "./tapwire.wasm" without reaching outside web/.
+    const web_wasm = b.addUpdateSourceFiles();
+    web_wasm.addCopyFileToSource(wasm_exe.getEmittedBin(), "web/tapwire.wasm");
+    b.getInstallStep().dependOn(&web_wasm.step);
+
+    // Serve web/ with live reload, using `live` from PATH
+    // (go install github.com/peterhellberg/live@latest). Port 8764 sits next
+    // to the proxy's 8765, and loopback-only matches the proxy's origin check.
+    // Extra flags pass through and win: zig build web -- -open=false
+    const live = b.addSystemCommand(&.{ "live", "-addr", "127.0.0.1:8764", "-root" });
+    live.addDirectoryArg(b.path("web"));
+    live.addPassthruArgs();
+    live.step.dependOn(b.getInstallStep()); // web/tapwire.wasm must exist
+    b.step("web", "Build, then serve web/ with the live server").dependOn(&live.step);
 }
