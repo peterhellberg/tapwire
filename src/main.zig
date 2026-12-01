@@ -1,71 +1,262 @@
-//! Native demo: open the first ACR122, print versions, poll for a tag.
-//! Build: zig build run  (or: zig build -Dtarget=native)
+//! Native CLI: open the first ACR122U and report tags as they come and go,
+//! like the web client's Auto-read. `--once` waits for a single tag, prints
+//! its UID and exits, for use in scripts.
+//!
+//! Events go to stdout, one per line, so the output can be piped:
+//!
+//!   TAG 04:0A:40:72:8C:58:85
+//!   REMOVED 04:0A:40:72:8C:58:85
+//!
+//! With `--json` each line is a JSON object instead (NDJSON), for scripts:
+//!
+//!   {"event":"ready","reader":"ACR122U","firmware":"32010607","time":"…"}
+//!   {"event":"tag","uid":"04:0A:40:72:8C:58:85","sak":"08","time":"…"}
+//!   {"event":"removed","uid":"04:0A:40:72:8C:58:85","time":"…"}
+//!   {"event":"error","error":"Io","time":"…"}
+//!
+//! `time` is UTC in RFC 3339 with milliseconds. Status messages go to stderr.
 
 const std = @import("std");
 const core = @import("protocol.zig");
 const native = @import("libusb.zig");
+const fake = @import("fake.zig");
 
-const Timespec = extern struct { tv_sec: i64, tv_nsec: i64 };
-extern fn nanosleep(req: *const Timespec, rem: ?*Timespec) i32;
+const poll_interval_ms = 300;
 
-fn sleepMs(ms: u64) void {
-    const ts = Timespec{
-        .tv_sec = @intCast(ms / 1000),
-        .tv_nsec = @intCast((ms % 1000) * std.time.ns_per_ms),
-    };
-    _ = nanosleep(&ts, null);
+const Options = struct {
+    once: bool = false,
+    fake: bool = false,
+    demo: bool = false,
+    flash: bool = true,
+    beep: bool = true,
+    json: bool = false,
+};
+
+fn usage() void {
+    std.debug.print(
+        \\Usage: tapwire [--once] [--json] [--fake | --demo] [--no-flash] [--no-beep]
+        \\
+        \\Reports NFC tags on an ACR122U as they arrive and leave (Ctrl+C quits).
+        \\
+        \\  --once       wait for one tag, print its UID and exit
+        \\  --json       print events as JSON, one object per line
+        \\  --fake       use the software ACR122U instead of real hardware
+        \\  --demo       software ACR122U whose tags come and go on a 13 s loop
+        \\  --no-flash   don't flash the green LED on a new tag
+        \\  --no-beep    don't beep on a new tag
+        \\  --help       show this help
+        \\
+    , .{});
 }
 
-fn hex(prefix: []const u8, bytes: []const u8) void {
-    const digits = "0123456789abcdef";
-    var buf: [512]u8 = undefined;
-    const n = @min(bytes.len, buf.len / 2);
+/// Writes a UID as colon-separated uppercase hex, e.g. 04:0A:40:72.
+fn writeUid(w: *std.Io.Writer, uid: []const u8) !void {
+    for (uid, 0..) |b, i| {
+        if (i != 0) try w.writeByte(':');
+        try w.print("{X:0>2}", .{b});
+    }
+}
 
-    for (bytes[0..n], 0..) |b, i| {
-        buf[i * 2] = digits[b >> 4];
-        buf[i * 2 + 1] = digits[b & 0xf];
+/// Writes `time` as UTC RFC 3339 with milliseconds: 2026-12-01T15:04:05.123Z.
+fn writeTime(w: *std.Io.Writer, io: std.Io) !void {
+    const ms: u64 = @intCast(@max(0, std.Io.Clock.real.now(io).toMilliseconds()));
+    const secs: std.time.epoch.EpochSeconds = .{ .secs = ms / 1000 };
+    const year_day = secs.getEpochDay().calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    const day = secs.getDaySeconds();
+    try w.print("{d}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{
+        year_day.year,
+        month_day.month.numeric(),
+        @as(u8, month_day.day_index) + 1,
+        day.getHoursIntoDay(),
+        day.getMinutesIntoHour(),
+        day.getSecondsIntoMinute(),
+        ms % 1000,
+    });
+}
+
+/// Writes one event line, as text or as a JSON object.
+const Events = struct {
+    w: *std.Io.Writer,
+    io: std.Io,
+    json: bool,
+
+    fn ready(self: Events, reader: []const u8, firmware: []const u8) !void {
+        if (!self.json) return; // text mode reports this on stderr
+        try self.w.print("{{\"event\":\"ready\",\"reader\":\"{s}\",\"firmware\":\"", .{reader});
+        for (firmware) |b| try self.w.print("{x:0>2}", .{b});
+        try self.end();
     }
 
-    std.debug.print("{s} {s}\n", .{ prefix, buf[0 .. n * 2] });
+    fn tag(self: Events, uid: []const u8, sak: u8) !void {
+        if (self.json) {
+            try self.w.writeAll("{\"event\":\"tag\",\"uid\":\"");
+            try writeUid(self.w, uid);
+            try self.w.print("\",\"sak\":\"{x:0>2}", .{sak});
+            return self.end();
+        }
+        try self.w.writeAll("TAG ");
+        try writeUid(self.w, uid);
+        try self.w.writeByte('\n');
+        try self.w.flush();
+    }
+
+    fn removed(self: Events, uid: []const u8) !void {
+        if (self.json) {
+            try self.w.writeAll("{\"event\":\"removed\",\"uid\":\"");
+            try writeUid(self.w, uid);
+            return self.end();
+        }
+        try self.w.writeAll("REMOVED ");
+        try writeUid(self.w, uid);
+        try self.w.writeByte('\n');
+        try self.w.flush();
+    }
+
+    fn failed(self: Events, err: anyerror) !void {
+        if (!self.json) return; // text mode reports this on stderr
+        try self.w.print("{{\"event\":\"error\",\"error\":\"{s}", .{@errorName(err)});
+        try self.end();
+    }
+
+    /// Closes the current string field, adds the time and ends the line.
+    fn end(self: Events) !void {
+        try self.w.writeAll("\",\"time\":\"");
+        try writeTime(self.w, self.io);
+        try self.w.writeAll("\"}\n");
+        try self.w.flush();
+    }
+};
+
+const Read = struct {
+    uid: []const u8,
+    sak: u8,
+};
+
+/// One poll: the tag in the field, or null. Copies the UID into `uid_buf`.
+fn readTag(dev: *core.Device, uid_buf: *[10]u8) !?Read {
+    var out: [core.max_frame]u8 = undefined;
+
+    const resp = dev.poll(&out) catch |e| switch (e) {
+        // The reader answers a quiet field with a mute or bad status.
+        error.Status, error.Timeout => return null,
+        else => return e,
+    };
+    const target = core.parseTarget(resp) catch |e| switch (e) {
+        error.NoTarget => return null,
+        else => return e,
+    };
+    if (target.uid.len > uid_buf.len) return error.Protocol;
+    @memcpy(uid_buf[0..target.uid.len], target.uid);
+    dev.release() catch {};
+    return .{ .uid = uid_buf[0..target.uid.len], .sak = target.sel_res };
 }
 
-pub fn main() !void {
-    var usb = native.NativeUsb.open() catch |e| {
-        native.reportOpenError("", e);
-        return;
-    };
-    defer usb.close();
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    var opts: Options = .{};
 
-    var dev = core.Device.init(usb.usb());
-    try dev.setup();
+    var args = try init.minimal.args.iterateAllocator(init.arena.allocator());
+    defer args.deinit();
+    _ = args.next(); // argv0
 
-    var out: [core.max_frame]u8 = undefined;
-    hex("PN532 firmware:", try dev.firmwareVersion(&out));
-
-    var tries: usize = 5;
-    while (tries > 0) : (tries -= 1) {
-        const target: ?core.Target = blk: {
-            const resp = dev.poll(&out) catch |e| switch (e) {
-                error.Status, error.Timeout => break :blk null,
-                else => return e,
-            };
-
-            break :blk core.parseTarget(resp) catch |e| {
-                std.debug.print("unparsed poll reply ({s}):", .{@errorName(e)});
-                for (resp) |b| std.debug.print(" {x:0>2}", .{b});
-                std.debug.print("\n", .{});
-                break :blk null;
-            };
-        };
-        if (target) |t| {
-            hex("UID:", t.uid);
-            try dev.release();
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--once")) {
+            opts.once = true;
+        } else if (std.mem.eql(u8, arg, "--json")) {
+            opts.json = true;
+        } else if (std.mem.eql(u8, arg, "--fake")) {
+            opts.fake = true;
+        } else if (std.mem.eql(u8, arg, "--demo")) {
+            opts.fake = true;
+            opts.demo = true;
+        } else if (std.mem.eql(u8, arg, "--no-flash")) {
+            opts.flash = false;
+        } else if (std.mem.eql(u8, arg, "--no-beep")) {
+            opts.beep = false;
+        } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+            usage();
             return;
+        } else {
+            std.debug.print("tapwire: unknown option: {s}\n", .{arg});
+            usage();
+            std.process.exit(2);
+        }
+    }
+
+    var real: native.NativeUsb = .{};
+    defer real.close();
+    var fake_reader: fake.Fake = .{};
+    var usb: core.Usb = undefined;
+
+    if (opts.fake) {
+        if (opts.demo) fake_reader.demo = .init(io);
+        usb = fake_reader.usb();
+    } else {
+        real = native.NativeUsb.open() catch |e| {
+            native.reportOpenError("tapwire: ", e);
+            std.process.exit(1);
+        };
+        usb = real.usb();
+    }
+
+    var stdout_buf: [256]u8 = undefined;
+    var stdout = std.Io.File.stdout().writer(io, &stdout_buf);
+    const events: Events = .{ .w = &stdout.interface, .io = io, .json = opts.json };
+
+    var dev = core.Device.init(usb);
+    var fw_buf: [core.max_frame]u8 = undefined;
+    const fw = blk: {
+        dev.setup() catch |e| break :blk e;
+        break :blk dev.firmwareVersion(&fw_buf);
+    } catch |e| {
+        std.debug.print("tapwire: reader setup failed ({s})\n", .{@errorName(e)});
+        try events.failed(e);
+        std.process.exit(1);
+    };
+    const reader_name = if (opts.fake) "software ACR122U" else "ACR122U";
+
+    std.debug.print("tapwire: {s}, PN532 firmware", .{reader_name});
+    for (fw) |b| std.debug.print(" {x:0>2}", .{b});
+    std.debug.print("\n", .{});
+    std.debug.print("tapwire: {s}\n", .{if (opts.once) "waiting for a tag" else "waiting for tags (Ctrl+C to quit)"});
+    try events.ready(reader_name, fw);
+
+    // The tag currently in the field, to report only changes.
+    var present_buf: [10]u8 = undefined;
+    var present: ?[]const u8 = null;
+
+    while (true) {
+        var uid_buf: [10]u8 = undefined;
+        const read = readTag(&dev, &uid_buf) catch |e| {
+            std.debug.print("tapwire: reader error ({s})\n", .{@errorName(e)});
+            try events.failed(e);
+            std.process.exit(1);
+        };
+        const uid: ?[]const u8 = if (read) |r| r.uid else null;
+
+        const changed = if (uid) |u|
+            present == null or !std.mem.eql(u8, present.?, u)
+        else
+            present != null;
+
+        if (changed) {
+            if (uid) |u| {
+                try events.tag(u, read.?.sak);
+
+                dev.signal(opts.flash, opts.beep) catch |e| {
+                    std.debug.print("tapwire: LED/buzzer failed ({s})\n", .{@errorName(e)});
+                };
+                if (opts.once) return;
+
+                @memcpy(present_buf[0..u.len], u);
+                present = present_buf[0..u.len];
+            } else {
+                try events.removed(present.?);
+                present = null;
+            }
         }
 
-        std.debug.print("no tag, retrying\n", .{});
-        sleepMs(400);
+        io.sleep(.fromMilliseconds(poll_interval_ms), .awake) catch return;
     }
-
-    std.debug.print("no tag detected\n", .{});
 }
